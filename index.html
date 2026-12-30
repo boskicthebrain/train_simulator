@@ -22,6 +22,7 @@
       <section id="controls">
         <div class="group">
           <button data-key="r"><b id="dirText"></b><kbd>R</kbd></button>
+          <button data-key="e"><b>Drive back</b><kbd>E</kbd></button>
           <button data-key="d"><b id="doorText"></b><kbd>D</kbd></button>
         </div>
         <div class="panel" id="speed"><b id="speedText"></b><small>km/h</small></div>
@@ -34,16 +35,13 @@
           <button data-key="c"><b>Connect car</b><kbd>C</kbd></button>
           <button data-key="u"><b>Leave car</b><kbd>U</kbd></button>
           <button data-key="v"><b>Camera</b><kbd>V</kbd></button>
-          <button data-key="t"><b>SBB / ÖBB</b><kbd>T</kbd></button>
+          <button data-key="t"><b>Trains</b><kbd>T</kbd></button>
         </div>
       </section>
     </div>
     <main id="menu">
       <h1>Choose your train</h1>
-      <div id="cards">
-        <button class="card sbb" data-skin="sbb"><span class="train"><i></i><i></i><i></i></span><b>SBB</b><small>Switzerland</small></button>
-        <button class="card obb" data-skin="obb"><span class="train"><i></i><i></i><i></i></span><b>ÖBB</b><small>Austria</small></button>
-      </div>
+      <div id="cards"></div>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
