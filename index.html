@@ -2,14 +2,49 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Godfather Game</title>
-    <style>
-      body { margin: 0; overflow: hidden; }
-      canvas { display: block; }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>Godfather Trains</title>
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <div id="hud" hidden>
+      <section class="panel" id="board">
+        <small id="nextLabel">Next stop</small>
+        <strong id="nextName"></strong>
+        <span id="nextDistance"></span>
+      </section>
+      <section class="panel" id="people">
+        <div><b id="onboard"></b><small>on board</small></div>
+        <div><b id="delivered"></b><small>arrived</small></div>
+        <div><b id="cars"></b><small>cars</small></div>
+      </section>
+      <p id="hint"></p>
+      <section id="controls">
+        <div class="group">
+          <button data-key="r"><b id="dirText"></b><kbd>R</kbd></button>
+          <button data-key="d"><b id="doorText"></b><kbd>D</kbd></button>
+        </div>
+        <div class="panel" id="speed"><b id="speedText"></b><small>km/h</small></div>
+        <div class="group">
+          <button data-hold="arrowdown"><b>Slower</b><kbd>↓</kbd></button>
+          <button data-hold="arrowup" class="go"><b>Faster</b><kbd>↑</kbd></button>
+          <button data-key=" " class="stop"><b>Stop</b><kbd>Space</kbd></button>
+        </div>
+        <div class="group small">
+          <button data-key="c"><b>Connect car</b><kbd>C</kbd></button>
+          <button data-key="u"><b>Leave car</b><kbd>U</kbd></button>
+          <button data-key="v"><b>Camera</b><kbd>V</kbd></button>
+          <button data-key="t"><b>SBB / ÖBB</b><kbd>T</kbd></button>
+        </div>
+      </section>
+    </div>
+    <main id="menu">
+      <h1>Choose your train</h1>
+      <div id="cards">
+        <button class="card sbb" data-skin="sbb"><span class="train"><i></i><i></i><i></i></span><b>SBB</b><small>Switzerland</small></button>
+        <button class="card obb" data-skin="obb"><span class="train"><i></i><i></i><i></i></span><b>ÖBB</b><small>Austria</small></button>
+      </div>
+    </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
