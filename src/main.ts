@@ -4,9 +4,10 @@ import { type CabInside, type CarInside, buildCab, buildCarInside } from './insi
 import type { Model } from './parts';
 import { buildPerson } from './people';
 import { Sim, type Vehicle } from './sim';
-import { type Facing, type Frame, JUNCTION, LENGTH, STATIONS, mainFrame, tunnelDepth, yardFrame } from './track';
-import { TRAINS, type Train, isUnit, pitchOf, seatsOf } from './trains';
-import { PLATFORM_Y, buildSky, buildWorld, clearView } from './world';
+import { PLATFORM_Y } from './shapes';
+import { CROSSINGS, type Facing, type Frame, LENGTH, STATIONS, YARDS, hallFrame, mainFrame, tunnelDepth, yardFrame } from './track';
+import { type Kind, TRAINS, type Train, isUnit, pitchOf, seatsOf } from './trains';
+import { buildSky, buildWorld, clearView } from './world';
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -101,11 +102,32 @@ function syncTrain() {
     model.spin?.(sim.travelled);
   });
   for (const facing of [1, -1] as Facing[]) {
-    for (const { v, d } of sim.yards[facing]) {
-      placeVehicle(viewOf(v).model, -d - pitchOf(sim.train, v.kind) / 2, (u) => yardFrame(facing, -u));
-    }
+    sim.yards[facing].forEach((cars, track) => {
+      for (const { v, d } of cars) {
+        placeVehicle(viewOf(v).model, -d - pitchOf(sim.train, v.kind) / 2, (u) => yardFrame(facing, track, -u));
+      }
+    });
   }
 }
+
+/** Trains of the home country that wait on the other tracks of the big stations. */
+const guests = STATIONS.filter((st) => !st.village).flatMap((st, n) => {
+  const own = TRAINS.filter((t) => t.operator === st.country && !t.freight);
+  return [14.6, -15.6].map((offset, i) => {
+    const train = own[(n * 2 + i) % own.length];
+    const group = new THREE.Group();
+    let s = st.s + 34;
+    (['loco', 'coach', 'coach'] as Kind[]).forEach((kind, k) => {
+      const pitch = pitchOf(train, kind);
+      const model = buildVehicle(train, kind, k === 2 && isUnit(train));
+      placeVehicle(model, s - pitch / 2, (u) => hallFrame(st, offset, u));
+      s -= pitch;
+      group.add(model.group);
+    });
+    scene.add(group);
+    return { s: st.s, group };
+  });
+});
 
 function syncPeople(time: number) {
   const seen = new Set<number>();
@@ -293,6 +315,7 @@ const actions: Record<string, () => void> = {
   e: () => { sim.turn(); snap = true; },
   v: () => {
     view = (view + 1) % VIEWS.length;
+    if (VIEWS[view] === 'car' && !sim.seats) view++;
     look.yaw = VIEWS[view] === 'car' ? 0.5 : 0;
     look.pitch = 0;
     snap = true;
@@ -303,6 +326,7 @@ const actions: Record<string, () => void> = {
     openMenu(true);
   },
 };
+for (let i = 0; i < 6; i++) actions[`${i + 1}`] = () => sim.selectTrack(i);
 const faster = () => held.has('arrowup') || held.has('w');
 const slower = () => held.has('arrowdown') || held.has('s');
 
@@ -346,8 +370,8 @@ function portrait(t: Train) {
   light.position.set(-20, 25, 25);
   const floor = new THREE.Mesh(new THREE.CircleGeometry(200, 32).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#8d9a78' }));
   const engine = buildVehicle(t, 'loco', false).group;
-  const car = buildVehicle(t, 'coach', false).group;
-  car.position.z = -(pitchOf(t, 'loco') + pitchOf(t, 'coach')) / 2;
+  const car = buildVehicle(t, t.cars[0], false).group;
+  car.position.z = -(pitchOf(t, 'loco') + pitchOf(t, t.cars[0])) / 2;
   studio.add(light, floor, engine, car);
   const lens = new THREE.PerspectiveCamera(17, 16 / 9, 1, 500);
   lens.position.set(-17, 6.5, pitchOf(t, 'loco') / 2 + 19);
@@ -356,6 +380,7 @@ function portrait(t: Train) {
   return canvas.toDataURL('image/jpeg', 0.9);
 }
 
+let started = false;
 function buildMenu() {
   renderer.setPixelRatio(1);
   renderer.setSize(640, 360, false);
@@ -364,7 +389,9 @@ function buildMenu() {
     card.className = 'card';
     card.innerHTML = `<img alt="" src="${portrait(t)}"><b>${t.name}</b><small>${t.operator}, up to ${t.max} km/h</small>`;
     card.addEventListener('click', () => {
-      sim.train = t;
+      if (started) sim.setTrain(t);
+      else sim.start(t);
+      started = true;
       card.blur();
       openMenu(false);
     });
@@ -380,7 +407,9 @@ function hint() {
   const gap = sim.yardGap;
   if (sim.touching) return 'Press C to connect the car';
   if (gap !== null && sim.dir === -1 && sim.parked.length) return `Car in ${Math.max(0, gap).toFixed(0)} m. Go slower than 10 km/h`;
-  if (gap !== null && sim.dir === -1) return 'The yard is empty';
+  if (gap !== null && sim.dir === -1) return `Track ${sim.track + 1} is empty. You can leave cars here (U)`;
+  const passing = STATIONS[sim.platform];
+  if (passing && !sim.stopsAt(passing)) return `Only ${passing.country} trains stop in ${passing.name}. Drive on!`;
   if (sim.station >= 0) {
     const waiting = sim.people.some((p) => p.station === sim.station && p.state === 'wait');
     if (!sim.doorsOpen && sim.onboard.includes(sim.station)) return 'Travellers want to get out. Open the doors (D)';
@@ -389,25 +418,60 @@ function hint() {
     if (sim.doorsOpen) return 'Ready! Close the doors (D)';
     if (!STATIONS.some((st) => (st.s - STATIONS[sim.station].s) * sim.facing > 0)) return 'End of the line. Press E to drive back';
   }
-  const past = sim.tail - JUNCTION;
-  if (sim.parked.length && !sim.inYard && past > -90 && past < 90 && sim.dir === 1 && sim.speed < 15) {
-    return past < 3
-      ? `More cars in the yard: drive ${(5 - past).toFixed(0)} m further, then stop`
-      : 'Stop, change direction (R) and back into the yard for more cars';
+  const past = sim.tail - sim.yard.junction;
+  if (!sim.inYard && past > -90 && past < 90 && sim.speed < 15) {
+    if (past < 3) return sim.dir === 1 ? `Yard: drive ${(5 - past).toFixed(0)} m further, then stop` : '';
+    return sim.dir === 1 ? 'Stop, change direction (R) and back into the yard' : `Back up into track ${sim.track + 1}`;
   }
-  if (sim.speed > 12 && !sim.stopping && sim.stationInReach) return `${next.name} is close. Press Stop (Space)!`;
+  const target = sim.stopTarget;
+  if (sim.speed > 12 && !sim.stopping && target && (target === next || sim.train.freight || target.name === next?.name)) {
+    return `${target.name} is close. Press Stop (Space)!`;
+  }
   return '';
+}
+
+const CAR_NAMES: Record<Kind, string> = {
+  loco: '', coach: 'Coach', bistro: 'Restaurant', container: 'Container', timber: 'Wood', tank: 'Tank', hopper: 'Gravel', autos: 'Autos',
+};
+const trackButtons = YARDS[-1].tracks.map((_, i) => {
+  const button = document.createElement('button');
+  button.addEventListener('click', () => sim.selectTrack(i));
+  $('tracks').append(button);
+  return button;
+});
+let shownTracks = '';
+
+function syncYardPanel() {
+  const tracks = sim.yards[sim.facing];
+  const near = tracks.length > 1 && sim.tail < sim.yard.junction + 250;
+  $('yard').hidden = !near;
+  if (!near) return;
+  const text = tracks.map((cars) => {
+    const names = cars.map(({ v }) => CAR_NAMES[v.kind]);
+    return [...new Set(names)].map((name) => `${names.filter((n) => n === name).length} × ${name}`).join(', ') || 'Empty';
+  });
+  const state = `${sim.track}|${text.join('|')}`;
+  if (state === shownTracks) return;
+  shownTracks = state;
+  trackButtons.forEach((button, i) => {
+    button.innerHTML = `<kbd>${i + 1}</kbd><span>${text[i]}</span>`;
+    button.classList.toggle('chosen', i === sim.track);
+  });
 }
 
 function syncHud() {
   const next = sim.next;
-  const place = sim.inYard ? `${sim.facing === 1 ? 'Zürich' : 'Wien'} yard` : STATIONS[sim.station]?.name;
+  const place = sim.inYard ? sim.yard.name : STATIONS[sim.station]?.name;
   const far = !next ? '' : next.distance > 995 ? `${(next.distance / 1000).toFixed(1)} km` : `${Math.round(next.distance / 10) * 10} m`;
   $('nextLabel').textContent = place ? 'You are in' : 'Next stop';
   $('nextName').textContent = place ?? next?.name ?? 'End of the line';
   $('nextDistance').textContent = place || !next ? '' : next.distance < 0 ? 'You are passing it' : far;
   $('onboard').textContent = `${sim.onboard.length}/${sim.seats}`;
-  $('delivered').textContent = `${sim.delivered}`;
+  const { freight } = sim.train;
+  $('onboardBox').hidden = freight;
+  $('delivered').textContent = `${freight ? sim.carsDelivered : sim.delivered}`;
+  $('deliveredText').textContent = freight ? 'delivered' : 'arrived';
+  syncYardPanel();
   $('cars').textContent = `${sim.vehicles.length - 1}`;
   $('speedText').textContent = `${Math.round(sim.speed * 3.6)}`;
   $('dirText').textContent = sim.dir === 1 ? 'Forward' : 'Backward';
@@ -430,6 +494,12 @@ function step(dt: number, time: number) {
   syncPeople(time);
   syncSmoke(dt);
   world.turnWheel(time);
+  world.setSwitches(sim.facing === -1 ? sim.track : -1);
+  const rear = sim.dir === 1 ? sim.tail : sim.head;
+  const reach = sim.speed ? 50 + sim.speed * 7 : 0;
+  const [a, b] = [sim.lineS(rear - sim.dir * 8), sim.lineS((sim.dir === 1 ? sim.head : sim.tail) + sim.dir * reach)];
+  world.updateCrossings(dt, time, Math.min(a, b), Math.max(a, b));
+  for (const g of guests) g.group.visible = Math.abs(g.s - sim.lineS(sim.head)) < 1800;
   moveCamera(dt);
   const centre = sim.frame(sim.dir === 1 ? sim.head - 40 : sim.tail + 40).pos;
   sun.target.position.copy(centre);
@@ -446,4 +516,4 @@ renderer.setAnimationLoop((ms) => {
   renderer.render(scene, camera);
 });
 
-if (import.meta.env.DEV) Object.assign(window, { game: { sim, step, held, orbit, look, camera, scene, renderer, LENGTH, STATIONS, TRAINS } });
+if (import.meta.env.DEV) Object.assign(window, { game: { sim, step, held, orbit, look, camera, scene, renderer, LENGTH, STATIONS, TRAINS, CROSSINGS } });

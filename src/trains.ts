@@ -1,10 +1,10 @@
-export type Kind = 'loco' | 'coach' | 'bistro' | 'container' | 'timber' | 'tank';
+export type Kind = 'loco' | 'coach' | 'bistro' | 'container' | 'timber' | 'tank' | 'hopper' | 'autos';
 
 const SBB = {
   operator: 'SBB', loco: '#dc0018', locoLow: '#dc0018', locoSkirt: '#3b3f45', locoText: 'SBB CFF FFS', locoTextSize: 0.95,
   badge: 'SBB', front: '#dc0018', body: '#f1f1ee', band: '#23272e', stripe: '#dc0018', skirt: '#8b9097', door: '#dc0018',
   roof: '#9aa0a6', text: '#23272e', brand: 'SBB CFF FFS', bistro: 'Restaurant', box: '#1d4f91', boxText: 'SBB CARGO',
-  seat: '#8e2430', stars: false, old: false,
+  seat: '#8e2430', stars: false, old: false, freight: false, cars: ['coach', 'coach'] as Kind[],
 };
 const OBB = {
   ...SBB, operator: 'ÖBB', loco: '#d3122a', locoLow: '#7a1526', locoSkirt: '#2c2e33', locoText: 'ÖBB', locoTextSize: 1.45,
@@ -37,6 +37,10 @@ export const TRAINS: readonly Train[] = [
     body: '#35543d', band: '#2b4532', stripe: '#d9c58a', skirt: '#26392b', door: '#2b4532', roof: '#7f8076', text: '#e8d9a0',
     brand: 'SBB', seat: '#6b4a2a', old: true,
   },
+  {
+    ...SBB, id: 'sbbcargo', name: 'SBB Cargo', engine: 'box', type: 'Re 620', max: 400, locoLow: '#1d4f91', locoText: 'SBB Cargo',
+    freight: true, cars: ['container', 'autos', 'tank', 'hopper', 'timber'],
+  },
   { ...OBB, id: 'railjet', name: 'Taurus Railjet', engine: 'box', type: '1116 Taurus', max: 750 },
   {
     ...OBB, id: 'cityjet', name: 'Cityjet', engine: 'blunt', type: '4746', max: 450, body: '#eceef0', stripe: '#d3122a',
@@ -52,13 +56,17 @@ export const TRAINS: readonly Train[] = [
     body: '#5f3024', band: '#4b241a', stripe: '#d9b56a', skirt: '#3a1d15', door: '#4b241a', roof: '#8b877c', text: '#ecd39a',
     brand: 'ÖBB', seat: '#7a5630', old: true,
   },
+  {
+    ...OBB, id: 'railcargo', name: 'Rail Cargo', engine: 'box', type: '1293 Vectron', max: 400, locoLow: '#34373c',
+    locoText: 'Rail Cargo', locoTextSize: 0.95, freight: true, cars: ['timber', 'timber', 'container', 'hopper', 'tank'],
+  },
 ];
 
 export const isUnit = (t: Train) => t.engine === 'sharp' || t.engine === 'blunt';
 export const noseLength = (t: Train) => (t.engine === 'sharp' ? 4.8 : 1.7);
 
 const ENGINE_PITCH = { box: 19.6, crocodile: 20.4, steam: 23.4, sharp: 22.8, blunt: 22.8 };
-const CAR_PITCH = { coach: 22.8, bistro: 22.8, container: 17.6, timber: 17.6, tank: 17.6 };
+const CAR_PITCH = { coach: 22.8, bistro: 22.8, container: 17.6, timber: 17.6, tank: 17.6, hopper: 15.6, autos: 22.8 };
 
 /** Length from coupling to coupling. */
 export const pitchOf = (t: Train, kind: Kind) => (kind === 'loco' ? ENGINE_PITCH[t.engine] : CAR_PITCH[kind]);

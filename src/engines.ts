@@ -231,7 +231,7 @@ function buildSteam(t: Train): Model {
 }
 
 export function buildVehicle(t: Train, kind: Kind, last: boolean): Model {
-  if (kind === 'container' || kind === 'timber' || kind === 'tank') return buildFreight(t, kind);
+  if (kind !== 'loco' && kind !== 'coach' && kind !== 'bistro') return buildFreight(t, kind);
   if (kind !== 'loco' || isUnit(t)) return buildCoach(t, kind, last);
   if (t.engine === 'crocodile') return buildCrocodile(t);
   return t.engine === 'steam' ? buildSteam(t) : buildBoxLoco(t);

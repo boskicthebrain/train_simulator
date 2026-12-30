@@ -18,6 +18,16 @@ small { font-size: 13px; opacity: 0.8; }
 #people { position: absolute; top: 16px; right: 16px; display: flex; gap: 22px; text-align: center; }
 #people b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
 
+#yard { position: absolute; top: 112px; left: 16px; width: 210px; padding: 10px; }
+#yard small { padding: 0 4px; }
+#tracks { display: grid; gap: 4px; margin-top: 6px; }
+#tracks button {
+  display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px;
+  background: #1f2937e6; border-radius: 4px; font-size: 14px; text-align: left;
+}
+#tracks button:hover { background: #33435a; }
+#tracks button.chosen { background: #1c7a43; }
+
 #hint {
   position: absolute; left: 50%; bottom: 158px; transform: translateX(-50%); margin: 0; padding: 10px 18px;
   max-width: min(640px, 92vw); background: #fffffff0; color: #14233f; border-radius: 6px;
@@ -51,7 +61,7 @@ button:focus-visible { outline: 3px solid #ffd54a; outline-offset: 2px; }
 
 #menu { position: fixed; inset: 0; z-index: 2; overflow-y: auto; touch-action: pan-y; padding: 28px 20px; background: #0c1c3cb8; }
 #menu h1 { margin: 0 0 20px; font-size: clamp(30px, 5vw, 48px); text-align: center; }
-#cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; max-width: 1280px; margin: 0 auto; }
+#cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; max-width: 1480px; margin: 0 auto; }
 .card { padding: 0 0 14px; border-radius: 8px; overflow: hidden; background: #fff; color: #14233f; text-align: left; touch-action: pan-y; }
 .card:hover { box-shadow: 0 0 0 4px #ffd54a; }
 .card img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; margin-bottom: 10px; }
@@ -71,5 +81,8 @@ button:focus-visible { outline: 3px solid #ffd54a; outline-offset: 2px; }
   #board strong, #people b { font-size: 20px; }
   #people { gap: 12px; }
   #board { min-width: 0; }
+  #yard { top: 96px; width: auto; }
+  #tracks { grid-template-columns: repeat(3, auto); }
+  #tracks button { font-size: 12px; }
   #hint { bottom: 226px; font-size: 16px; width: 92vw; }
 }

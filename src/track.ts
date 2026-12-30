@@ -2,14 +2,17 @@ import * as THREE from 'three';
 
 // Control points: x, z, height. The line runs from Zürich to Wien and x always increases.
 const POINTS: [number, number, number][] = [
-  [-6600, 0, 6], [-6400, 0, 6], [-6200, 0, 6], [-6000, 0, 6], [-5700, -40, 6], [-5400, -160, 7], [-5100, -310, 9],
-  [-4750, -390, 10], [-4400, -330, 9], [-4100, -180, 7], [-3850, -50, 5], [-3650, 10, 5], [-3450, 20, 5], [-3250, 20, 5],
-  [-2950, -40, 8], [-2650, -210, 14], [-2350, -360, 18], [-2050, -370, 20], [-1800, -240, 18], [-1550, -70, 16],
+  [-10000, 0, 6], [-9800, 0, 6], [-9600, 0, 6], [-9400, 0, 6], [-9100, -40, 6], [-8800, -160, 7], [-8500, -310, 9],
+  [-8150, -390, 10], [-7800, -330, 9], [-7500, -180, 7], [-7250, -50, 5], [-7050, 10, 5], [-6850, 20, 5], [-6650, 20, 5],
+  [-6350, -40, 8], [-6050, -210, 14], [-5750, -360, 18], [-5450, -370, 20], [-5200, -240, 18], [-4900, -120, 17], [-4550, -60, 16],
+  [-4050, -40, 16], [-3850, -40, 16], [-3650, -40, 16], [-3350, -100, 16], [-3050, -230, 17], [-2750, -330, 17],
+  [-2450, -320, 17], [-2150, -220, 16], [-1850, -120, 16], [-1550, -70, 16],
   [-1300, 40, 14], [-1050, 50, 11], [-800, 5, 8], [-550, -20, 6], [-350, -20, 6], [-150, -20, 6],
   [150, 20, 6], [450, 150, 8], [750, 310, 10], [1050, 390, 11], [1350, 330, 9], [1650, 160, 8], [1950, -10, 7],
   [2200, -85, 6], [2450, -100, 6], [2650, -100, 6], [2850, -100, 6], [3150, -60, 6], [3450, 70, 7], [3750, 220, 8],
-  [4050, 280, 9], [4350, 230, 9], [4650, 100, 9], [4950, -25, 7], [5250, -75, 6], [5500, -80, 6], [5750, -80, 6],
-  [5950, -80, 6], [6150, -80, 6], [6350, -80, 6],
+  [4050, 280, 9], [4350, 240, 8], [4650, 120, 7], [4950, 30, 6], [5250, 0, 6], [5500, 0, 6], [5700, 0, 6], [5900, 0, 6],
+  [6200, 40, 6], [6500, 130, 7], [6800, 220, 8], [7100, 260, 9], [7400, 225, 9], [7700, 100, 9], [8000, -25, 7],
+  [8300, -75, 6], [8550, -80, 6], [8800, -80, 6], [9000, -80, 6], [9250, -80, 6], [9500, -80, 6], [9750, -80, 6],
 ];
 
 const curve = new THREE.CatmullRomCurve3(
@@ -101,36 +104,89 @@ export function routeFrame(facing: Facing, u: number): Frame {
 }
 export const lineS = (facing: Facing, u: number) => (facing === 1 ? u : LENGTH - u);
 
-// Each end of the line has a yard. Its track joins the main track at JUNCTION and runs
-// backwards from there on the left side, seen in driving direction.
-export const JUNCTION = 270;
-export const YARD_LENGTH = 235;
-export const YARD_CLEAR = 72;
-const YARD_OFFSET = 6;
+/**
+ * Each end of the line has a yard. Its tracks leave the main track at the junction and run
+ * backwards from there on the left side, seen in driving direction. `tracks` are sideways distances.
+ */
+export const YARDS: Record<Facing, { name: string; junction: number; length: number; tracks: number[] }> = {
+  1: { name: 'Zürich yard', junction: 270, length: 235, tracks: [6] },
+  [-1]: { name: 'Wien switching yard', junction: 1000, length: 640, tracks: [6, 11, 16, 21, 26, 31] },
+};
+const LADDER = 0.16;
+/** Distance behind the junction where the ladder of switches is `offset` metres away from the main track. */
+export const ladderAt = (offset: number) => offset / LADDER + 15;
+/** From here on a car does not block the neighbouring tracks. */
+export function yardClear(facing: Facing, track: number) {
+  const { tracks } = YARDS[facing];
+  return ladderAt(track === tracks.length - 1 ? tracks[track] : tracks[track] + 5);
+}
 
-/** Position on a yard track, `d` metres behind the junction. */
-export function yardFrame(facing: Facing, d: number): Frame {
-  const f = routeFrame(facing, JUNCTION - d);
-  const off = (v: number) => -YARD_OFFSET * smooth(v, 0, 70);
-  const slope = -(off(d + 0.5) - off(d - 0.5));
-  f.pos.addScaledVector(f.right, off(d));
+function yardOffset(offset: number, d: number) {
+  const ladder = d < 30 ? (LADDER * Math.max(d, 0) ** 2) / 60 : LADDER * (d - 15);
+  const blend = 2.5;
+  const h = THREE.MathUtils.clamp(0.5 + (offset - ladder) / (2 * blend), 0, 1);
+  return offset * (1 - h) + ladder * h - blend * h * (1 - h) * smooth(d, 0, 30);
+}
+
+/** Moves a frame sideways. `lat` is a function of the position along the track. */
+function shifted(frame: (u: number) => Frame, u: number, lat: (u: number) => number): Frame {
+  const f = frame(u);
+  const slope = lat(u + 0.5) - lat(u - 0.5);
+  f.pos.addScaledVector(f.right, lat(u));
   f.tan.addScaledVector(f.right, slope).normalize();
   f.right.copy(f.tan).cross(UP).normalize();
   return f;
 }
 
+/** Position on a yard track, `d` metres behind the junction. */
+export function yardFrame(facing: Facing, track: number, d: number): Frame {
+  const { junction, tracks } = YARDS[facing];
+  return shifted((u) => routeFrame(facing, u), junction - d, (u) => -yardOffset(tracks[track], junction - u));
+}
+
 export const PLATFORM_HALF = 85;
 /** `side` is the platform side seen from Zürich to Wien: 1 is right, -1 is left. */
-export const STATIONS: { name: string; s: number; side: 1 | -1 }[] = [
-  { name: 'Zürich HB', s: 110, side: 1 },
-  { name: 'Buchs SG', s: at(-3450), side: 1 },
-  { name: 'Innsbruck Hbf', s: at(-350), side: 1 },
-  { name: 'Salzburg Hbf', s: at(2650), side: 1 },
-  { name: 'Wien Hbf', s: LENGTH - 110, side: -1 },
+export interface Station {
+  name: string;
+  s: number;
+  side: 1 | -1;
+  country: 'SBB' | 'ÖBB';
+  /** Only trains of the same country stop in villages. */
+  village: boolean;
+}
+export const STATIONS: Station[] = [
+  { name: 'Zürich HB', s: 110, side: 1, country: 'SBB', village: false },
+  { name: 'Buchs SG', s: at(-6850), side: 1, country: 'SBB', village: true },
+  { name: 'St. Anton', s: at(-3850), side: 1, country: 'ÖBB', village: true },
+  { name: 'Innsbruck Hbf', s: at(-350), side: 1, country: 'ÖBB', village: false },
+  { name: 'Salzburg Hbf', s: at(2650), side: 1, country: 'ÖBB', village: false },
+  { name: 'Melk', s: at(5700), side: 1, country: 'ÖBB', village: true },
+  { name: 'Wien Hbf', s: LENGTH - 110, side: -1, country: 'ÖBB', village: false },
+];
+export const [ZURICH, BUCHS, ST_ANTON, INNSBRUCK, SALZBURG, MELK, WIEN] = STATIONS;
+
+/** Additional tracks of the city stations, as distances towards the platform side. */
+const HALL_TRACKS = [-20.4, -15.6, -6, 9.8, 14.6];
+/** In Zürich the yard track takes the place of the track next to the main track. */
+export const hallTracks = (st: Station) => HALL_TRACKS.filter((offset) => st !== ZURICH || offset !== -6);
+/** Where the additional tracks have joined the main track, measured from the middle of the station. */
+export const HALL_REACH = 215;
+
+export function hallFrame(st: Station, offset: number, s: number): Frame {
+  return shifted(mainFrame, s, (u) => {
+    const end = (st === ZURICH && u < st.s) || (st === WIEN && u > st.s);
+    return offset * st.side * (end ? 1 : 1 - smooth(Math.abs(u - st.s), 92, HALL_REACH));
+  });
+}
+
+/** Level crossings */
+export const CROSSINGS = [
+  1450, BUCHS.s - 420, BUCHS.s + 190, ST_ANTON.s - 200, ST_ANTON.s + 700, INNSBRUCK.s + 950, SALZBURG.s - 850,
+  SALZBURG.s + 800, MELK.s - 190, MELK.s + 420, WIEN.s - 2350,
 ];
 
 export const TUNNELS: [number, number][] = [
-  [at(-2350) - 120, at(-2050) + 60],
+  [at(-5750) - 120, at(-5450) + 60],
   [at(-1050) - 90, at(-1050) + 90],
   [at(3750) - 80, at(3750) + 80],
 ];
@@ -139,10 +195,10 @@ export const tunnelDepth = (s: number) =>
   Math.max(...TUNNELS.map(([a, b]) => (b - a) / 2 - Math.abs(s - (a + b) / 2)));
 
 export const WATERS = [
-  { x: -4750, z: -150, rx: 230, rz: 420, level: -4, depth: 14 },
+  { x: -8150, z: -150, rx: 230, rz: 420, level: -4, depth: 14 },
   { x: -1500, z: -30, rx: 105, rz: 900, level: -26, depth: 5 },
   { x: 1150, z: 770, rx: 420, rz: 270, level: -1, depth: 14 },
-  { x: 4650, z: 100, rx: 115, rz: 1500, level: -4, depth: 12 },
+  { x: 7700, z: 100, rx: 115, rz: 1500, level: -4, depth: 12 },
 ];
 /** 1 in the middle of a lake or river, 0 on land. */
 export const waterAmount = (w: (typeof WATERS)[number], x: number, z: number) =>

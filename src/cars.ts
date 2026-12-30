@@ -186,7 +186,7 @@ export function buildCoach(t: Train, kind: 'loco' | 'coach' | 'bistro', last: bo
   };
 }
 
-export function buildFreight(t: Train, kind: 'container' | 'timber' | 'tank'): Model {
+export function buildFreight(t: Train, kind: Exclude<Kind, 'loco' | 'coach' | 'bistro'>): Model {
   const group = new THREE.Group();
   const length = pitchOf(t, kind) - 0.8;
   const half = length / 2;
@@ -221,6 +221,29 @@ export function buildFreight(t: Train, kind: 'container' | 'timber' | 'tank'): M
     }
     box(group, STEEL, [0.9, 0.25, 0.9], [0, 3.9, 1.8]);
     for (const x of [-0.45, 0.45]) box(group, STEEL, [0.05, 0.05, 9], [x, 4.0, 0]);
+  } else if (kind === 'hopper') {
+    const shell = paint(t.operator === 'SBB' ? '#8a6a45' : '#59636b', 0.7);
+    const side = new THREE.Shape([[-0.7, 1.2], [-1.4, 2.1], [-1.4, 3.4], [1.4, 3.4], [1.4, 2.1], [0.7, 1.2]].map(([x, y]) => new THREE.Vector2(x, y)));
+    solid(group, new THREE.ExtrudeGeometry(side, { depth: length - 1.6, bevelEnabled: false }).translate(0, 0, 0.8 - half), shell);
+    for (let z = 1.6 - half; z < half - 1; z += 1.9) for (const x of [-1.43, 1.43]) box(group, shell, [0.1, 1.35, 0.14], [x, 2.75, z]);
+    const gravel = paint('#a8a297', 1);
+    for (let i = 0; i < 4; i++) {
+      solid(group, new THREE.ConeGeometry(1.75, 0.9, 9), gravel).position.set(0, 3.8, (i - 1.5) * (length - 4) / 4);
+    }
+  } else if (kind === 'autos') {
+    const frame = paint(t.box, 0.6);
+    for (const y of [1.3, 2.95]) box(group, frame, [2.7, 0.12, length - 0.4], [0, y, 0]);
+    for (let i = 0; i < 6; i++) {
+      for (const x of [-1.32, 1.32]) box(group, frame, [0.1, 2.3, 0.18], [x, 2.4, (i - 2.5) * (length - 1) / 5]);
+    }
+    const colors = ['#c9342c', '#f1f1ee', '#2f64a8', '#3a3f45', '#e0b02c', '#4d8f5a'].map((c) => paint(c, 0.3, 0.3));
+    for (let i = 0; i < 8; i++) {
+      const y = i < 4 ? 1.36 : 3.01;
+      const z = ((i % 4) - 1.5) * (length - 2) / 4;
+      box(group, colors[(i * 5 + 1) % 6], [1.75, 0.5, 4.2], [0, y + 0.55, z]);
+      box(group, GLASS, [1.55, 0.42, 2.2], [0, y + 0.98, z - 0.2]);
+      box(group, DARK, [1.8, 0.45, 3.2], [0, y + 0.24, z]);
+    }
   } else {
     const bark = paint('#7a5433', 0.95);
     const cut = paint('#d9b27c', 0.9);
