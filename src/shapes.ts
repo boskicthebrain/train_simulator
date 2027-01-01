@@ -117,18 +117,18 @@ export function gable(w: number, h: number, d: number) {
   return new THREE.ExtrudeGeometry(s, { depth: d, bevelEnabled: false }).translate(0, 0, -d / 2);
 }
 
-export function signTexture(text: string, ground = '#1b3f94', ink = '#fff') {
+export function signTexture(text: string, ground = '#1b3f94', ink = '#fff', width = 1024) {
   const canvas = document.createElement('canvas');
-  canvas.width = 1024;
+  canvas.width = width;
   canvas.height = 160;
   const c = canvas.getContext('2d')!;
   c.fillStyle = ground;
-  c.fillRect(0, 0, 1024, 160);
+  c.fillRect(0, 0, width, 160);
   c.fillStyle = ink;
   c.font = 'bold 104px "Helvetica Neue", Arial, sans-serif';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.fillText(text, 512, 86);
+  c.fillText(text, width / 2, 86);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;

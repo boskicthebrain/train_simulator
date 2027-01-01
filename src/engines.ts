@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildCoach, buildFreight } from './cars';
 import {
-  DARK, GLASS, INSULATOR, LAMP, RED_LAMP, STEEL, type Model, addBogies, addCouplings, addPantograph, badge, box, label, paint,
-  sideTexture, solid,
+  DARK, GLASS, INSULATOR, LAMP, RED_LAMP, STEEL, type Model, addBogies, addCouplings, addPantograph, addUnderfloor, badge, box, display, label, paint,
+  quality, sideTexture, solid,
 } from './parts';
 import { type Kind, type Train, isUnit, pitchOf } from './trains';
 
@@ -12,6 +12,7 @@ const FACES: Record<string, [number, number][]> = {
   taurus: [[0.25, 0.85], [0, 1.25], [0, 2.1], [0.95, 3.5], [1.7, 3.95]],
   vectron: [[0.15, 0.85], [0, 1.15], [0, 2.3], [0.55, 3.55], [1.15, 3.95]],
   classic: [[0.1, 0.85], [0, 1.05], [0, 2.35], [0.3, 3.5], [0.95, 3.95]],
+  rounded: [[0.55, 0.85], [0.08, 1.2], [0, 2.1], [0.85, 3.35], [1.9, 3.95]],
   goggles: [[0.05, 0.85], [0, 1.0], [0.42, 2.38], [0.02, 3.42], [0.75, 3.95]],
 };
 
@@ -27,6 +28,7 @@ function buildBoxLoco(t: Train): Model {
   outline.forEach(([z, y], i) => (i ? shape.lineTo(z, y) : shape.moveTo(z, y)));
   [...outline].reverse().forEach(([z, y]) => shape.lineTo(-z, y));
   const retro = t.face === 'classic' || t.face === 'goggles';
+  const roundLamps = retro || t.face === 'rounded';
 
   const bevel = 0.12;
   const width = 2.9;
@@ -94,10 +96,32 @@ function buildBoxLoco(t: Train): Model {
       c.fillRect(x - 0.4, 2.4, 0.8, 0.85);
       c.fillRect(x - 0.25 - side * 0.95, 2.45, 0.5, 0.75);
     }
+    // Seams, bolts, hatches and dirt
+    c.fillStyle = 'rgba(0,0,0,0.22)';
+    for (let x = -middle + 2.6; x < middle - 2.4; x += 1.9) c.fillRect(x, 1.18, 0.014, 2.3);
+    c.fillRect(-half, 1.17, half * 2, 0.02);
+    c.fillRect(-half, 3.62, half * 2, 0.014);
+    for (let x = -half + 0.2; x < half; x += 0.3) for (const y of [1.24, 3.68]) c.fillRect(x, y, 0.03, 0.03);
+    for (const x of [-1.6, 1.6]) {
+      c.strokeStyle = 'rgba(0,0,0,0.35)';
+      c.lineWidth = 0.018;
+      c.strokeRect(x - 0.3, 1.25, 0.6, 0.36);
+      c.fillStyle = '#ffd23a';
+      c.beginPath();
+      c.moveTo(x - 0.1, 1.68);
+      c.lineTo(x + 0.1, 1.68);
+      c.lineTo(x, 1.86);
+      c.fill();
+    }
+    const dirt = c.createLinearGradient(0, 0.85, 0, 1.8);
+    dirt.addColorStop(0, 'rgba(60,48,36,0.42)');
+    dirt.addColorStop(1, 'rgba(60,48,36,0)');
+    c.fillStyle = dirt;
+    c.fillRect(-half, 0.8, half * 2, 1);
     const y = t.portholes ? 2.3 : 2.35;
     label(c, t.locoText, 0, y, t.locoTextSize, '#ffffff');
     label(c, t.type, 0, 1.4, 0.3, '#ffffff', 'normal');
-    for (const x of [-middle, middle]) label(c, t.badge, x, 1.4, 0.26, '#ffffff');
+    for (const x of [1.9 - middle, middle - 1.9]) label(c, t.badge, x, 1.4, 0.26, '#ffffff');
   });
   const side = new THREE.ShapeGeometry(shape);
   const pos = side.getAttribute('position');
@@ -139,7 +163,7 @@ function buildBoxLoco(t: Train): Model {
     sign.scale.setScalar(0.85);
     nose.add(sign);
     if (t.line) box(nose, paint(t.line, 0.5), [2.6, 0.09, 0.02], [0, 2.12, half + (t.face === 'goggles' ? -0.02 : 0)]);
-    if (retro) {
+    if (roundLamps) {
       const lens = new THREE.CylinderGeometry(0.17, 0.17, 0.1, 18).rotateX(Math.PI / 2);
       const rim = new THREE.CylinderGeometry(0.22, 0.22, 0.09, 18).rotateX(Math.PI / 2);
       for (const x of [-1, 1]) {
@@ -155,6 +179,20 @@ function buildBoxLoco(t: Train): Model {
       }
     }
     box(nose, LAMP, [0.3, 0.14, 0.14], [0, y1 + 0.13, z1 - 0.1]);
+    // Display behind the windscreen, sockets for cables, a step across the front and a cover for the coupling
+    if (t.shows && !t.freight) {
+      const board = display(t.shows.split(' ').slice(0, 2).join(' '), 0.9, 0.2);
+      board.position.set(0, tall * 0.3, 0.05);
+      screen.add(board);
+    }
+    for (const x of [-1, 1]) {
+      box(nose, DARK, [0.2, 0.24, 0.12], [x * 0.46, 1.36, half + 0.04]);
+      box(nose, STEEL, [0.14, 0.04, 0.06], [x * 0.46, 1.5, half + 0.09]);
+      box(nose, STEEL, [0.9, 0.035, 0.05], [x * 0.62, face[2][1] - 0.05, half + 0.07]);
+      for (const dx of [0.2, 1.04]) box(nose, STEEL, [0.035, 0.05, 0.09], [x * dx, face[2][1] - 0.05, half + 0.03]);
+      box(nose, DARK, [0.44, 0.04, 0.2], [x * 1.05, 0.5, half + 0.02]);
+    }
+    for (let y = 1.02; y < 1.2; y += 0.06) box(nose, DARK, [1.1, 0.025, 0.03], [0, y, half + 0.0]);
     for (const x of [-1.2, 1.2]) {
       box(nose, STEEL, [0.04, 0.6, 0.04], [x, 1.35, half + 0.09]);
       box(nose, STEEL, [0.07, 0.07, 0.12], [x, 1.62, half + 0.04]);
@@ -182,6 +220,15 @@ function buildBoxLoco(t: Train): Model {
     solid(exterior, new THREE.CylinderGeometry(0.66, 0.7, 0.16, 24), DARK).position.set(0, 4.16, z);
     for (const a of [0, Math.PI / 2]) box(exterior, STEEL, [1.25, 0.03, 0.06], [0, 4.26, z]).rotation.y = a + 0.4;
   }
+  // Louvres along the edge of the roof, hatches and aerials
+  const slats: THREE.BufferGeometry[] = [];
+  for (let z = -span / 2 + 0.3; z < span / 2 - 0.2; z += 0.26) for (const x of [-1, 1]) slats.push(new THREE.BoxGeometry(0.28, 0.03, 0.14).rotateZ(-x * 0.5).translate(x * 1.06, 4.0, z));
+  solid(exterior, mergeGeometries(slats), DARK);
+  for (const z of [-span / 2 + 0.8, span / 2 - 0.8]) {
+    box(exterior, paint('#8f959c', 0.6), [1.2, 0.08, 0.9], [0, 4.13, z]);
+    solid(exterior, new THREE.SphereGeometry(0.13, 12, 8, 0, 7, 0, Math.PI / 2), paint('#f1f1ee', 0.5)).position.set(-0.3, 4.17, z);
+    solid(exterior, new THREE.CylinderGeometry(0.012, 0.02, 0.6, 6), DARK).position.set(0.35, 4.4, z);
+  }
   let chimney: THREE.Vector3 | undefined;
   if (t.diesel) {
     for (const x of [-0.35, 0.35]) solid(exterior, new THREE.CylinderGeometry(0.15, 0.18, 0.5, 14), DARK).position.set(x, 4.25, 2.6);
@@ -194,7 +241,7 @@ function buildBoxLoco(t: Train): Model {
     box(exterior, paint('#b06a3a', 0.4, 0.6), [0.05, 0.05, at * 2 - 2], [0.55, 4.42, 0]);
     for (let z = -at + 1.3; z < at - 1; z += 1.6) solid(exterior, new THREE.CylinderGeometry(0.06, 0.09, 0.3, 10), INSULATOR).position.set(0.55, 4.24, z);
   }
-  box(group, DARK, [2.4, 0.5, half - 4.6], [0, 0.65, 0]);
+  addUnderfloor(group, t.sixAxles ? 1.4 : half - 6);
   addCouplings(group, half);
   const offset = t.sixAxles ? half - 4.2 : half - 4;
   return {
@@ -204,7 +251,7 @@ function buildBoxLoco(t: Train): Model {
 }
 
 /** Spoked driving wheels with moving side rods. */
-function addDrivers(group: THREE.Group, axles: number[], radius: number, color: string) {
+function addDrivers(group: THREE.Group, axles: number[], radius: number, color: string, piston?: number) {
   const parts: THREE.BufferGeometry[] = [];
   for (const x of [-0.76, 0.76]) {
     parts.push(new THREE.TorusGeometry(radius - 0.07, 0.07, 8, 28).rotateY(Math.PI / 2).translate(x, 0, 0));
@@ -224,8 +271,28 @@ function addDrivers(group: THREE.Group, axles: number[], radius: number, color: 
   const span = axles[axles.length - 1] - axles[0];
   const rods = [-0.92, 0.92].map((x) => box(group, STEEL, [0.07, 0.13, Math.abs(span) + 0.3], [x, radius, 0]));
   const middle = axles[0] + span / 2;
+  // Connecting rod from the middle wheel to the piston, and the small rod of the valve gear
+  const crank = axles[Math.floor(axles.length / 2)];
+  const reach = piston === undefined ? 0 : piston - 1.5 - crank;
+  const gear = piston === undefined ? [] : [-1, 1].map((x) => ({
+    main: box(group, STEEL, [0.07, 0.15, reach], [x * 1.02, radius, 0]),
+    head: box(group, STEEL, [0.16, 0.26, 0.34], [x * 1.08, 0.95, 0]),
+    bar: box(group, STEEL, [0.06, 0.06, 1.5], [x * 1.08, 0.95, 0]),
+    valve: box(group, STEEL, [0.05, 0.07, reach * 0.8], [x * 1.1, 1.35, 0]),
+  }));
   return (metres: number) => {
     const a = metres / radius;
+    const [py, pz] = [radius + Math.cos(a) * radius * 0.5, crank + Math.sin(a) * radius * 0.5];
+    const tilt = Math.asin((0.95 - py) / (reach || 1));
+    const hz = pz + Math.cos(tilt) * reach;
+    for (const { main, head, bar, valve } of gear) {
+      main.position.set(main.position.x, (py + 0.95) / 2, (pz + hz) / 2);
+      main.rotation.x = -tilt;
+      head.position.z = hz;
+      bar.position.z = hz + 0.75;
+      valve.position.z = crank + reach * 0.55 + Math.cos(a) * 0.16;
+      valve.rotation.x = -0.08 + Math.sin(a) * 0.04;
+    }
     for (const w of wheels) w.rotation.x = a;
     for (const rod of rods) rod.position.set(rod.position.x, radius + Math.cos(a) * radius * 0.5, middle + Math.sin(a) * radius * 0.5);
   };
@@ -285,6 +352,14 @@ function buildCrocodile(t: Train): Model {
     plate.position.set(end * 1.435, 2.1, 0);
     exterior.add(plate);
   }
+  const studs: THREE.BufferGeometry[] = [];
+  for (const x of [-1.44, 1.44]) for (let z = -3; z <= 3; z += 0.2) for (const y of [1.2, 3.58]) studs.push(new THREE.BoxGeometry(0.035, 0.035, 0.035).translate(x, y, z));
+  solid(exterior, mergeGeometries(studs), green);
+  for (const end of [-1, 1]) for (const x of [-1, 1]) {
+    for (let y = 0.6; y < 3.2; y += 0.34) box(group, STEEL, [0.03, 0.03, 0.4], [x * 1.45, y, end * 2.75]);
+    for (const dx of [-0.25, 0.25]) box(exterior, DARK, [0.03, 0.4, 0.03], [x * 0.85 + dx, 3.15, end * 3.14]).rotation.z = 0.4;
+    solid(group, new THREE.TorusGeometry(0.2, 0.03, 8, 18), STEEL).position.set(x * 0.8, 1.45, end * (half - 0.46));
+  }
   const wheels = t.wheels ?? '#7d2a22';
   const front = modern ? undefined : addDrivers(group, [3.6, 5.3, 7.0], 0.62, wheels);
   const back = modern ? undefined : addDrivers(group, [-3.6, -5.3, -7.0], 0.62, wheels);
@@ -336,6 +411,27 @@ function buildSteam(t: Train): Model {
   box(exterior, black, [2.8, 1.1, 0.06], [0, 3.55, 1.38]);
   box(exterior, black, [3.0, 0.12, 3.1], [0, 4.12, 0]);
 
+  // Rivets, cab windows, steps, whistle and lamps with rims
+  const rivets: THREE.BufferGeometry[] = [];
+  const stud = new THREE.BoxGeometry(0.035, 0.035, 0.035).toNonIndexed();
+  for (const z of [1.8, 3.5, 5.3, 7.1, 8.7]) for (let a = -1.9; a <= 1.9; a += 0.2) rivets.push(stud.clone().translate(Math.sin(a) * 0.95, 2.75 + Math.cos(a) * 0.95, z));
+  for (const x of [-1.42, 1.42]) for (let z = -1.1; z <= 1.35; z += 0.18) for (const y of [1.65, 2.95]) rivets.push(stud.clone().translate(x, y, z));
+  if (!t.tank) for (const x of [-1.36, 1.36]) for (let z = -10.4; z <= -2.2; z += 0.2) for (const y of [1.48, 3.02]) rivets.push(stud.clone().translate(x, y, z));
+  solid(group, mergeGeometries(rivets), black);
+  for (const x of [-1, 1]) {
+    box(exterior, GLASS, [0.03, 0.62, 0.75], [x * 1.3, 3.45, 0.45]);
+    box(exterior, STEEL, [0.04, 0.04, 0.9], [x * 1.33, 3.1, 0.45]);
+    for (const y of [0.55, 0.95, 1.35]) box(group, black, [0.3, 0.05, 0.55], [x * 1.25, y, -0.75]);
+    box(group, STEEL, [0.04, 1.6, 0.04], [x * 1.42, 2.3, -1.25]);
+    solid(group, new THREE.TorusGeometry(0.2, 0.035, 8, 20), STEEL).position.set(x * 0.95, 1.55, half - 0.28);
+  }
+  solid(group, new THREE.TorusGeometry(0.2, 0.035, 8, 20), STEEL).position.set(0, 3.95, 10.27);
+  solid(group, new THREE.TorusGeometry(0.36, 0.05, 8, 24).rotateX(Math.PI / 2), STEEL).position.set(0, 4.44, 9.4);
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3;
+    box(group, STEEL, [0.12, 0.12, 0.08], [Math.cos(a) * 0.72, 2.75 + Math.sin(a) * 0.72, 10.4]);
+  }
+
   // Pipes, handrails, pumps and ladders
   const brass = paint('#c99a45', 0.3, 0.8);
   for (const x of [-1, 1]) {
@@ -375,7 +471,7 @@ function buildSteam(t: Train): Model {
       solid(group, new THREE.DodecahedronGeometry(0.28), paint('#101012', 0.95)).position.set(Math.sin(i * 5.1) * 0.95, 3.2, -2.1 + Math.cos(i * 2.7) * 0.5);
     }
     box(group, paint(red, 0.6), [2.5, 0.3, 0.3], [0, 1.05, -2.9]);
-    const drive = addDrivers(group, [2.6, 4.6, 6.6], 0.72, red);
+    const drive = addDrivers(group, [2.6, 4.6, 6.6], 0.72, red, 9.3);
     const small = addDrivers(group, [9.4], 0.44, red);
     const rear = addDrivers(group, [-0.9], 0.44, red);
     addCouplings(outer, own);
@@ -401,7 +497,7 @@ function buildSteam(t: Train): Model {
     plate.position.set(x * 1.36, 2.35, -6.3);
     group.add(plate);
   }
-  const drive = t.cover ? addDrivers(group, [1.7, 3.7, 5.7, 7.6], 0.86, red) : addDrivers(group, [1.5, 3.1, 4.7, 6.3, 7.9], 0.7, red);
+  const drive = t.cover ? addDrivers(group, [1.7, 3.7, 5.7, 7.6], 0.86, red) : addDrivers(group, [1.5, 3.1, 4.7, 6.3, 7.9], 0.7, red, 9.3);
   const pilot = addDrivers(group, t.cover ? [9.2, 10.5] : [9.9], 0.42, red);
   const tender = addDrivers(group, [-3.2, -5, -7.6, -9.4], 0.46, red);
   addCouplings(outer, own);
@@ -412,7 +508,8 @@ function buildSteam(t: Train): Model {
   };
 }
 
-export function buildVehicle(t: Train, kind: Kind, last: boolean): Model {
+export function buildVehicle(t: Train, kind: Kind, last: boolean, fine = false): Model {
+  quality.fine = fine;
   if (kind !== 'loco' && kind !== 'coach' && kind !== 'bistro') return buildFreight(t, kind);
   if (kind !== 'loco' || isUnit(t)) return buildCoach(t, kind, last);
   if (t.engine === 'crocodile') return buildCrocodile(t);

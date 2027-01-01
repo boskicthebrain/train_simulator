@@ -3,7 +3,7 @@ import type { Runner } from './traffic';
 import { BOUNDS, LINES, STATIONS } from './track';
 import type { Train } from './trains';
 
-export const COLORS: Record<Train['operator'], string> = { SBB: '#ff3b3b', ÖBB: '#ffffff', ČD: '#5cc2ff' };
+export const COLORS: Record<Train['operator'], string> = { SBB: '#ff3b3b', ÖBB: '#ffffff', ČD: '#5cc2ff', DB: '#ff9a3c' };
 
 const [X0, X1, Z0, Z1] = [BOUNDS.x0 + 400, BOUNDS.x1 - 200, BOUNDS.z0 + 700, BOUNDS.z1 - 600];
 
@@ -17,7 +17,7 @@ export function buildMap(root: HTMLElement, choose: (station: number) => void) {
     const button = document.createElement('button');
     const { pos } = st.line.frame(st.s);
     const [x, y] = percent(pos.x, pos.z);
-    button.className = `halt ${st.village ? 'village' : 'city'}`;
+    button.className = `halt ${st.village ? 'village' : 'city'}${st.sbahn ? ' sbahn' : ''}`;
     button.style.left = `${x}%`;
     button.style.top = `${y}%`;
     button.style.setProperty('--color', COLORS[st.country]);
@@ -25,6 +25,20 @@ export function buildMap(root: HTMLElement, choose: (station: number) => void) {
     button.addEventListener('click', () => choose(i));
     root.append(button);
     return button;
+  });
+
+  // The stops of the S-Bahn are too close together for names on the map.
+  const list = document.createElement('div');
+  list.className = 'stops';
+  list.innerHTML = '<b>S-Bahn Wien</b>';
+  root.append(list);
+  const rows = STATIONS.flatMap((st, i) => {
+    if (!st.sbahn) return [];
+    const row = document.createElement('button');
+    row.textContent = st.name;
+    row.addEventListener('click', () => choose(i));
+    list.append(row);
+    return [{ row, i }];
   });
 
   const me = document.createElement('div');
@@ -71,6 +85,10 @@ export function buildMap(root: HTMLElement, choose: (station: number) => void) {
     me.style.left = `${x}%`;
     me.style.top = `${y}%`;
     me.style.rotate = `${Math.atan2(f.tan.z, f.tan.x)}rad`;
+    for (const { row, i } of rows) {
+      row.classList.toggle('target', i === target);
+      row.classList.toggle('closed', !stopsAt(i));
+    }
     buttons.forEach((button, i) => {
       button.classList.toggle('target', i === target);
       button.classList.toggle('closed', !stopsAt(i));

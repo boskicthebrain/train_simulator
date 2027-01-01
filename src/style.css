@@ -89,6 +89,15 @@ button:focus-visible { outline: 3px solid #ffd54a; outline-offset: 2px; }
 }
 .halt.village { font-size: 12px; }
 .halt.village i { left: -7px; top: -7px; width: 14px; height: 14px; border-width: 3px; }
+.halt.sbahn span { display: none; }
+.halt.sbahn:hover span { display: block; z-index: 1; }
+.stops { position: absolute; left: 52%; bottom: 10px; display: grid; padding: 8px; border-radius: 6px; background: #0c1c3cd9; font-size: 13px; }
+.stops b { padding: 0 6px 4px; }
+.stops button { touch-action: pan-x pan-y; height: 22px; padding: 0 6px; background: none; font-size: 13px; text-align: left; }
+.stops button::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border: 2px solid #fff; border-radius: 50%; }
+.stops button.closed { color: #a5b0c8; }
+.stops button:hover { background: #ffd54a; color: #14233f; }
+.stops button.target { background: #1c7a43; color: #fff; }
 .halt.closed i { border-color: #7f8ba6; }
 .halt.closed span { color: #a5b0c8; }
 .halt:hover span, .halt:focus-visible span { background: #ffd54a; color: #14233f; }

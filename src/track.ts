@@ -192,6 +192,39 @@ export const ALPS = branch('alps', 3250, [
   [7140, 1700, 14], [6800, 1450, 12], [6450, 1250, 10], [6260, 980, 9], [6330, 660, 8], [6580, 400, 8],
 ], 6950);
 
+// Buchs - Lindau - Stuttgart - Frankfurt - Köln - Goslar - Berlin - Nürnberg - München - Prien - Salzburg
+export const GERMANY = branch('germany', -6300, [
+  [-6060, -250, 10], [-5970, -540, 9], [-6010, -880, 8],
+  [-6100, -1200, 7], [-6100, -1450, 7], [-6100, -1700, 7], [-6100, -1950, 7],
+  [-6250, -2350, 8], [-6600, -2700, 10], [-7050, -2930, 11],
+  [-7400, -3000, 11], [-7650, -3000, 11], [-7900, -3000, 11], [-8150, -3000, 11],
+  [-8550, -3060, 11], [-8950, -3240, 10], [-9350, -3480, 8], [-9700, -3650, 7],
+  [-10050, -3700, 7], [-10300, -3700, 7], [-10550, -3700, 7], [-10800, -3700, 7],
+  [-11200, -3760, 10], [-11600, -3960, 13], [-11880, -4280, 12], [-12000, -4650, 9],
+  [-12020, -4950, 7], [-12020, -5200, 7], [-12020, -5450, 7], [-12020, -5700, 7],
+  [-11940, -6050, 8], [-11700, -6370, 9], [-11320, -6570, 9], [-10900, -6650, 9], [-10300, -6620, 12], [-9800, -6560, 14],
+  [-9400, -6550, 14], [-9150, -6550, 14], [-8900, -6550, 14], [-8650, -6550, 14],
+  [-8150, -6490, 12], [-7650, -6350, 9], [-7150, -6270, 7], [-6650, -6280, 6],
+  [-6200, -6300, 6], [-5950, -6300, 6], [-5700, -6300, 6], [-5450, -6300, 6],
+  [-5000, -6250, 7], [-4600, -6060, 8], [-4280, -5750, 9], [-4050, -5400, 10],
+  [-3900, -5130, 10], [-3775, -4913, 10], [-3650, -4696, 10], [-3525, -4479, 10],
+  [-3300, -4130, 11], [-3000, -3800, 12], [-2650, -3510, 12], [-2280, -3300, 11],
+  [-1950, -3120, 10], [-1730, -3001, 10], [-1510, -2882, 10], [-1290, -2763, 10],
+  [-850, -2520, 10], [-420, -2260, 10], [-100, -1960, 9], [30, -1700, 9],
+  [60, -1450, 8], [60, -1200, 8], [60, -950, 8], [60, -700, 8],
+  [110, -410, 8], [260, -130, 8], [500, 90, 9],
+], 820);
+
+// S-Bahn: Floridsdorf - Handelskai - Praterstern - Wien Mitte - Rennweg - Flughafen Wien
+export const SBAHN = branch('sbahn', 7060, [
+  [7240, 350, 9], [7320, 520, 9], [7330, 700, 9], [7330, 850, 9], [7330, 1000, 9],
+  [7420, 1200, 9], [7620, 1320, 9], [7850, 1350, 8], [8000, 1350, 8], [8150, 1350, 8],
+  [8430, 1270, 7], [8680, 1080, 6], [8950, 980, 6], [9100, 980, 6], [9250, 980, 6],
+  [9550, 1000, 6], [9850, 1040, 6], [10000, 1060, 6], [10150, 1080, 6],
+  [10440, 1190, 6], [10620, 1400, 6], [10680, 1650, 6], [10680, 1800, 6], [10680, 1950, 6],
+  [10600, 2320, 6], [10380, 2660, 6], [10050, 2880, 6], [9700, 2950, 6], [9450, 2950, 6], [9200, 2950, 6], [8950, 2950, 6],
+]);
+
 export { LINES };
 
 // ---- Closest track
@@ -341,7 +374,7 @@ export function yardFrame(facing: Facing, track: number, d: number): Frame {
 
 // ---- Stations
 
-export type Country = 'SBB' | 'ÖBB' | 'ČD';
+export type Country = 'SBB' | 'ÖBB' | 'ČD' | 'DB';
 export const PLATFORM_HALF = 85;
 /** `side` is the platform side seen along the line: 1 is right, -1 is left. */
 export interface Station {
@@ -354,6 +387,8 @@ export interface Station {
   village: boolean;
   /** The line begins (-1) or ends (1) here. */
   terminal?: Dir;
+  /** Stop of the Vienna S-Bahn. */
+  sbahn?: boolean;
 }
 const station = (name: string, line: Line, country: Country, village: boolean, x: number, z: number): Station =>
   ({ name, line, s: line.at(x, z), side: 1, country, village });
@@ -383,26 +418,45 @@ export const STATIONS: Station[] = [
   station('Villach Hbf', ALPS, 'ÖBB', false, 4675, 4300),
   station('Graz Hbf', ALPS, 'ÖBB', false, 6850, 3600),
   station('Semmering', ALPS, 'ÖBB', true, 7500, 2355),
+  station('Lindau', GERMANY, 'DB', true, -6100, -1575),
+  station('Stuttgart Hbf', GERMANY, 'DB', false, -7775, -3000),
+  station('Frankfurt Hbf', GERMANY, 'DB', false, -10425, -3700),
+  station('Köln Hbf', GERMANY, 'DB', false, -12020, -5325),
+  station('Goslar', GERMANY, 'DB', true, -9025, -6550),
+  station('Berlin Hbf', GERMANY, 'DB', false, -5825, -6300),
+  station('Nürnberg Hbf', GERMANY, 'DB', false, -3713, -4805),
+  station('München Hbf', GERMANY, 'DB', false, -1620, -2942),
+  station('Prien', GERMANY, 'DB', true, 60, -1075),
+  { ...station('Floridsdorf', SBAHN, 'ÖBB', true, 7330, 850), sbahn: true },
+  { ...station('Handelskai', SBAHN, 'ÖBB', true, 8000, 1350), sbahn: true },
+  { ...station('Praterstern', SBAHN, 'ÖBB', true, 9100, 980), sbahn: true },
+  { ...station('Wien Mitte', SBAHN, 'ÖBB', true, 10000, 1060), sbahn: true },
+  { ...station('Rennweg', SBAHN, 'ÖBB', true, 10680, 1800), sbahn: true },
+  { name: 'Flughafen Wien', line: SBAHN, s: SBAHN.length - 110, side: 1, country: 'ÖBB', village: true, terminal: 1, sbahn: true },
 ];
 const named = (name: string) => STATIONS.find((st) => st.name.startsWith(name))!;
 export const [ZURICH, BUCHS, ST_ANTON, INNSBRUCK, SALZBURG, MELK, WIEN] = STATIONS;
 export const [BASEL, BERN, GENEVE, LUZERN, LUGANO, BUDEJOVICE, PRAHA, BRNO, VILLACH, GRAZ] =
   ['Basel', 'Bern', 'Genève', 'Luzern', 'Lugano', 'Č.', 'Praha', 'Brno', 'Villach', 'Graz'].map(named);
+export const [STUTTGART, FRANKFURT, KOLN, BERLIN, NURNBERG, MUNCHEN, FLORIDSDORF, HANDELSKAI, PRATERSTERN, AIRPORT] =
+  ['Stuttgart', 'Frankfurt', 'Köln', 'Berlin', 'Nürnberg', 'München', 'Floridsdorf', 'Handelskai', 'Praterstern', 'Flughafen'].map(named);
+/** The S-Bahn of the traffic turns around at both ends of its line. */
+export const turnsAt = (st: Station) => !!st.terminal || st === FLORIDSDORF;
 /** Station where the trains of a country start. */
-export const HOME: Record<Country, Station> = { SBB: ZURICH, 'ÖBB': WIEN, 'ČD': PRAHA };
+export const HOME: Record<Country, Station> = { SBB: ZURICH, 'ÖBB': WIEN, 'ČD': PRAHA, DB: MUNCHEN };
 
 /** Where the additional tracks of a city station have joined the others, measured from its middle. */
 export const HALL_REACH = 215;
 /** The traffic tracks spread out earlier at a terminal, because a yard follows. */
 const TERMINAL_REACH = [175, 320];
 
-const laneTarget = (st: Station, dir: Dir) => (st.terminal ? (st.side > 0 ? -15.6 : -14.6) : dir > 0 ? -6 : -15.6);
+const laneTarget = (st: Station, dir: Dir) => (st.sbahn ? LANE[1] : st.terminal ? (st.side > 0 ? -15.6 : -14.6) : dir > 0 ? -6 : -15.6);
 /** Sideways position of the track for the traffic in one direction. */
 export function laneLat(line: Line, dir: Dir, s: number) {
   for (const st of STATIONS) {
-    if (st.village || st.line !== line) continue;
+    if (st.line !== line || (st.village && !turnsAt(st))) continue;
     const d = Math.abs(s - st.s);
-    const [a, b] = st.terminal ? TERMINAL_REACH : [92, HALL_REACH];
+    const [a, b] = turnsAt(st) ? TERMINAL_REACH : [92, HALL_REACH];
     if (d < b) return THREE.MathUtils.lerp(laneTarget(st, dir), LANE[dir], smooth(d, a, b));
   }
   return LANE[dir];
@@ -427,11 +481,12 @@ export function hallFrame(st: Station, lat: number, s: number): Frame {
 export interface Crossing { line: Line; s: number }
 const beside = (name: string, ...offsets: number[]): Crossing[] => offsets.map((o) => ({ line: named(name).line, s: named(name).s + o }));
 export const CROSSINGS: Crossing[] = [
-  ...beside('Buchs', -420, 190), ...beside('St. Anton', -200, 700), ...beside('Innsbruck', 950), ...beside('Salzburg', -850),
+  ...beside('Buchs', -420, 190), ...beside('St. Anton', -200, 700), ...beside('Innsbruck', 1650), ...beside('Salzburg', -850),
   ...beside('Melk', -190, 420), ...beside('Wien', -2700), ...beside('Bern', 1000), ...beside('Montreux', -210, 260),
   ...beside('Luzern', -900), ...beside('Göschenen', -230), ...beside('St. Moritz', -230, 420), ...beside('Č.', -650, 800),
   ...beside('Tábor', -200, 330), ...beside('Kutná', -210, 300), ...beside('Břeclav', -240, 200),
   ...beside('Bischofshofen', -220, 240), ...beside('Graz', -900), ...beside('Semmering', 210),
+  ...beside('Lindau', -210, 260), ...beside('Stuttgart', 900), ...beside('Goslar', -220, 230), ...beside('Nürnberg', 950), ...beside('Prien', -210, 220),
 ];
 
 const span = (line: Line, a: [number, number], b: [number, number], before = 0, after = 0): [number, number] =>
@@ -442,6 +497,7 @@ MAIN.tunnels = [
 WEST.tunnels = [span(WEST, [-12250, -750], [-12250, -750], 110, 110)];
 SOUTH.tunnels = [span(SOUTH, [-8100, 5030], [-7480, 5520]), span(SOUTH, [-5200, 5100], [-5200, 5100], 100, 100)];
 ALPS.tunnels = [span(ALPS, [3280, 3610], [3950, 4160])];
+GERMANY.tunnels = [span(GERMANY, [-11600, -3960], [-11600, -3960], 120, 120)];
 
 export const WATERS = [
   { x: -8150, z: -150, rx: 230, rz: 420, level: -4, depth: 14 },
@@ -454,6 +510,10 @@ export const WATERS = [
   { x: -4400, z: 3780, rx: 200, rz: 280, level: 18, depth: 12 },
   { x: 4060, z: -5600, rx: 95, rz: 950, level: -5, depth: 9 },
   { x: 5560, z: 4120, rx: 80, rz: 700, level: 0, depth: 9 },
+  { x: -6700, z: -1500, rx: 400, rz: 480, level: 0, depth: 12 },
+  { x: -11480, z: -6400, rx: 95, rz: 900, level: -3, depth: 10 },
+  { x: -4800, z: -6250, rx: 70, rz: 800, level: -2, depth: 8 },
+  { x: 720, z: -1180, rx: 420, rz: 330, level: 2, depth: 12 },
 ];
 /** 1 in the middle of a lake or river, 0 on land. */
 export function waterAmount(w: (typeof WATERS)[number], x: number, z: number) {

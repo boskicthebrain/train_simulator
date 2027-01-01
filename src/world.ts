@@ -4,9 +4,10 @@ import { type Busy, buildCrossings, carParts } from './crossings';
 import {
   GAP, METAL, STONE, facingTrack, gable, instances, mat, matrix, part, scatter, sweep, trackMatrix,
 } from './shapes';
+import { isOpen } from './fronts';
 import { buildStations, buildYard } from './stations';
 import {
-  BASEL, BERN, BOUNDS, BRNO, BUCHS, BUDEJOVICE, CROSSINGS, type Dir, type Facing, type Frame, GENEVE, GRAZ, HALL_REACH, INNSBRUCK, LENGTH,
+  AIRPORT, BASEL, BERLIN, BERN, BOUNDS, BRNO, BUCHS, BUDEJOVICE, CROSSINGS, type Dir, type Facing, FRANKFURT, type Frame, GENEVE, GRAZ, HALL_REACH, HANDELSKAI, KOLN, MUNCHEN, NURNBERG, PRATERSTERN, STUTTGART, INNSBRUCK, LENGTH,
   LINES, LUGANO, LUZERN, type Line, MAIN, MELK, PLATFORM_HALF, PRAHA, SALZBURG, STATIONS, ST_ANTON, type Station, VILLACH, WATERS, WIEN,
   YARDS, ZURICH, hallFrame, hallTracks, ladderAt, laneFrame, landHeight, nearest, onOtherTracks, smooth, waterAmount, yardFrame,
 } from './track';
@@ -50,6 +51,14 @@ const CITIES: City[] = [
   around(BRNO, 540, 0.08, ['#efe4cb', '#dfcfb4', '#e9d3b8', '#d3d9dc']),
   around(VILLACH, 480, 0, ['#f5e3b4', '#ecc9a4', '#f3efe2', '#cfdcc6']),
   around(GRAZ, 540, 0, ['#f3d9a8', '#eac0a2', '#f0e7d0', '#d8e0d0']),
+  around(STUTTGART, 540, 0.04, ['#e9dfc8', '#d9cdb2', '#f1ece0', '#cfd3d2']),
+  around(FRANKFURT, 600, 0.16, ['#e6dcc8', '#d4c3a6', '#dfe3e5', '#cdb9a0']),
+  around(KOLN, 560, 0.04, ['#f0e2c4', '#e3b9a0', '#cfdbe2', '#e9d59c', '#d9a79a']),
+  around(BERLIN, 620, 0.1, ['#e3ddd0', '#cfc8ba', '#d9dfe2', '#e9d9b8']),
+  around(NURNBERG, 540, 0, ['#dcc4a0', '#c99f84', '#eadfc8', '#d3b394']),
+  around(MUNCHEN, 600, 0, ['#f3dfa6', '#f6efdc', '#e9c49c', '#dbe3d8']),
+  { line: HANDELSKAI.line, from: 430, to: 860, towers: 0.05, walls: ['#eee6d6', '#dfd3bd', '#d9dfe2'] },
+  { line: HANDELSKAI.line, from: HANDELSKAI.s - 60, to: PRATERSTERN.s + 2100, towers: 0.07, walls: ['#f1e8d6', '#ead9b0', '#e6e2da', '#dccfbd', '#e9d2c0'] },
 ];
 /** The Wien yard lies on the right side of the line, seen from Zürich. */
 const inWienYard = (line: Line, s: number, lat: number) => {
@@ -58,6 +67,10 @@ const inWienYard = (line: Line, s: number, lat: number) => {
 };
 const cityStation = (line: Line, s: number, reach: number, terminal = reach) =>
   STATIONS.some((st) => !st.village && st.line === line && Math.abs(s - st.s) < (st.terminal ? terminal : reach));
+/** Open square in front of a city station. */
+const inSquare = (line: Line, s: number, lat: number) =>
+  STATIONS.some((st) => !st.village && !st.terminal && st.line === line && Math.abs(s - st.s) < 62 && lat * st.side > 50 && lat * st.side < 112);
+const villageStation = (line: Line, s: number, reach: number) => STATIONS.some((st) => st.village && st.line === line && Math.abs(s - st.s) < reach);
 const cityAmount = (line: Line, s: number) => {
   let amount = 0;
   for (const c of CITIES) if (c.line === line) amount = Math.max(amount, smooth(s, c.from - 120, c.from) * (1 - smooth(s, c.to, c.to + 120)));
@@ -73,14 +86,18 @@ const FORTRESS = { ...place(MAIN, SALZBURG.s + 210, -165), r: 120, h: 48 };
 const SKI_JUMP = { ...place(MAIN, INNSBRUCK.s + 260, 330), r: 190, h: 75 };
 const CASTLE = { ...place(PRAHA.line, PRAHA.s - 200, -330), r: 190, h: 46 };
 const CLOCK_HILL = { ...place(GRAZ.line, GRAZ.s + 200, -270), r: 150, h: 52 };
-const HILLS = [FORTRESS, SKI_JUMP, CASTLE, CLOCK_HILL];
+const KAISERBURG = { ...place(NURNBERG.line, NURNBERG.s + 190, -290), r: 170, h: 40 };
+const TV_HILL = { ...place(STUTTGART.line, STUTTGART.s - 200, 330), r: 180, h: 60 };
+const HILLS = [FORTRESS, SKI_JUMP, CASTLE, CLOCK_HILL, KAISERBURG, TV_HILL];
+/** Flat land of the airport. */
+const AIRFIELD = { x: 9450, z: 3260, rx: 1050, rz: 380, level: 5.2, depth: 0 };
 /** Middle of the three tracks, and half of the width that a tunnel or bridge needs. */
 const TRACKS_MIDDLE = -4.6;
 
 /** How mountainous the land is: the Alps in the south, flat farmland in the north and east. */
 function mountains(x: number, z: number) {
   const along = Math.min(0.45 + 0.65 * smooth(x, -9000, -7100), 1) * (1 - 0.86 * smooth(x, 1500, 4300)) * (1 - 0.88 * smooth(-z, 900, 2400));
-  const alps = smooth(z, 900, 2600) * smooth(x, -11500, -9500) * (1 - 0.6 * smooth(x, 5500, 7500));
+  const alps = smooth(z, 900, 2600) * smooth(x, -11500, -9500) * (1 - 0.6 * smooth(x, 5500, 7500)) * (1 - smooth(x, 7700, 8400));
   return Math.max(along, alps);
 }
 
@@ -96,6 +113,8 @@ function terrain(x: number, z: number) {
     const amount = waterAmount(w, x, z);
     if (amount > 0) natural = THREE.MathUtils.lerp(natural, w.level - w.depth, amount);
   }
+
+  natural = THREE.MathUtils.lerp(natural, AIRFIELD.level, waterAmount(AIRFIELD, x, z));
 
   let onBridge = 0;
   for (const [a, b] of line.bridges) onBridge = Math.max(onBridge, smooth(n.s, a - 6, a + 10) * (1 - smooth(n.s, b - 10, b + 6)));
@@ -302,7 +321,7 @@ function buildTracks(group: THREE.Group) {
       if (line.tunnelDepth(s) > -3) continue;
       // All tracks of a city station hang on wide portals. The hall itself has no masts.
       if (cityStation(line, s, HALL_REACH + 25, 330)) {
-        if (!cityStation(line, s, 78)) portals.push(trackMatrix(line.frame(s), 0, 0));
+        if (!STATIONS.some((st) => !st.village && st.line === line && Math.abs(s - st.s) < 78 && !isOpen(st))) portals.push(trackMatrix(line.frame(s), 0, 0));
         continue;
       }
       const crossing = CROSSINGS.find((c) => c.line === line && Math.abs(c.s - s) < 7);
@@ -506,7 +525,7 @@ function buildCities(group: THREE.Group) {
     const { frame, length } = line;
     for (const side of [-1, 1]) {
       for (let s = Math.max(city.from, 0); s < Math.min(city.to, length) - 20; s += 60) {
-        if (cityStation(line, s + 26, HALL_REACH + 26, 350) || inWienYard(line, s, side) || inWienYard(line, s + 52, side) || !free(line, s + 26, side * 20)) continue;
+        if (cityStation(line, s + 26, HALL_REACH + 26, 350) || inWienYard(line, s, side) || inWienYard(line, s + 52, side) || !free(line, s + 26, side * 20) || villageStation(line, s + 26, 80)) continue;
         sweep(group, frame, s, s + 52, 6, [[side < 0 ? -13.5 : 11, -0.7], [side * 20, -0.7]], lawn);
         for (let k = 4; k < 50; k += 9) bushes.push(trackMatrix(frame(s + k), side * (15 + random() * 4), -0.7));
       }
@@ -514,8 +533,9 @@ function buildCities(group: THREE.Group) {
         const lat = side * (31 + row * 31);
         for (let s = city.from + 12; s < city.to - 8; s += 22) {
           const slot = Math.round((s - city.from) / 22);
+          if (inSquare(line, s, lat)) continue;
           if (slot % 6 === 5 || random() < 0.06 + row * 0.03 || !free(line, s, lat)) continue;
-          if (row === 0 && (cityStation(line, s, 92) || inWienYard(line, s, lat))) continue;
+          if (row === 0 && (villageStation(line, s, 50) || cityStation(line, s, 92) || inWienYard(line, s, lat))) continue;
           if (row > 0 && random() < city.towers) {
             high[Math.floor(random() * 2)].push(facingTrack(line, s, lat, 0));
             continue;
@@ -529,7 +549,7 @@ function buildCities(group: THREE.Group) {
         const road = side * (46.5 + row * 31);
         for (let s = city.from; s < city.to; s += 40) {
           const end = Math.min(s + 40, city.to);
-          if (!free(line, s + 20, road) || !free(line, end, road)) continue;
+          if (inSquare(line, s + 20, road) || !free(line, s + 20, road) || !free(line, end, road)) continue;
           sweep(group, frame, s, end, 10, [[road - 4.2, -0.66], [road + 4.2, -0.66]], asphalt);
           sweep(group, frame, s + 4, Math.min(s + 12, end), 8, [[road - 0.12, -0.63], [road + 0.12, -0.63]], marks);
           cars.push(trackMatrix(frame(s + random() * 38), road + (random() < 0.5 ? -2 : 2), -0.66));
@@ -539,13 +559,35 @@ function buildCities(group: THREE.Group) {
     }
     // Houses behind the terminal stations.
     for (const st of STATIONS) {
-      if (st.line !== line || !st.terminal || st.s < city.from || st.s > city.to) continue;
+      if (st.line !== line || !st.terminal || st.village || st.s < city.from || st.s > city.to) continue;
       for (const lat of [-11, 11]) {
-        homes[1].push(trackMatrix(frame(st.terminal < 0 ? -92 : length + 92), lat, 0).multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2)));
+        homes[1].push(trackMatrix(frame(st.terminal < 0 ? -128 : length + 128), lat, 0).multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2)));
         tints[1].push(new THREE.Color(city.walls[0]));
       }
     }
   }
+  const squareTrees: THREE.Matrix4[] = [];
+  const tiles = mat('#c2b9a8');
+  for (const st of STATIONS) {
+    if (st.village || st.terminal) continue;
+    const at = (s: number, lat: number, y = -0.66) => trackMatrix(st.line.frame(st.s + s), lat * st.side, y);
+    sweep(group, st.line.frame, st.s - 60, st.s + 60, 10, [[52 * st.side, -0.64], [110 * st.side, -0.64]], tiles);
+    for (let s = -52; s <= 52; s += 13) for (const lat of [74, 102]) if (Math.abs(s) > 14) squareTrees.push(at(s, lat, -0.8).scale(new THREE.Vector3(0.75, 0.75, 0.75)));
+    // Tram in the colours of the city, taxis, and a fountain
+    const color = { SBB: '#2f64a8', ÖBB: '#c8202c', ČD: '#c8202c', DB: '#d8a21c' }[st.country];
+    sweep(group, st.line.frame, st.s - 60, st.s + 60, 10, [62.3, 63.7].flatMap((x): [number, number][] => [[(x - 0.06) * st.side, -0.6], [(x + 0.06) * st.side, -0.6], GAP]), mat('#6d747b', 0.4, 0.6));
+    scatter(group, [-11, 0, 11].flatMap((z) => [
+      part(new THREE.BoxGeometry(2.4, 1.3, 10.4), color, 0, 1.1, z), part(new THREE.BoxGeometry(2.36, 1.3, 10.3), '#2b3a47', 0, 2.3, z),
+      part(new THREE.BoxGeometry(2.4, 0.4, 10.4), '#f1efe6', 0, 3.1, z), part(new THREE.BoxGeometry(2, 0.5, 7), '#4d5157', 0, 0.3, z),
+      ...[-3.4, 0, 3.4].map((dz) => part(new THREE.BoxGeometry(2.46, 2.2, 0.16), '#f1efe6', 0, 1.9, z + dz)),
+    ]), [at(-22, 63)]);
+    scatter(group, carParts(st.country === 'DB' ? '#e9dfb8' : '#f1f1ee'), [0, 1, 2, 3].map((i) => at(18 + i * 6.5, 54)));
+    scatter(group, [
+      part(new THREE.CylinderGeometry(6, 6.4, 1, 28), '#b7ad99', 0, 0.5), part(new THREE.CylinderGeometry(5.4, 5.4, 0.1, 28), '#5fa6c4', 0, 1.02),
+      part(new THREE.CylinderGeometry(0.5, 0.9, 3.4, 12), '#b7ad99', 0, 2), part(new THREE.CylinderGeometry(2, 0.6, 0.7, 20), '#b7ad99', 0, 3.8), part(new THREE.SphereGeometry(0.6, 12, 8), '#d5eaf3', 0, 4.5),
+    ], [at(0, 88)]);
+  }
+  scatter(group, leafyTree(), squareTrees);
   houses.forEach((g, i) => instances(group, g, [wall, shop, roofs[i]], homes[i], (k) => tints[i][k]));
   towers.forEach((g, i) => instances(group, g, glass, high[i]));
   scatter(group, leafyTree(), trees);
@@ -561,18 +603,24 @@ function buildCities(group: THREE.Group) {
 const LANDMARKS = [
   { line: MAIN, s: 430, lat: 66, clear: 34 },
   { line: MAIN, s: INNSBRUCK.s + 130, lat: 33, clear: 22 },
-  { line: MAIN, s: LENGTH - 520, lat: 74, clear: 48 },
+  { line: PRATERSTERN.line, s: PRATERSTERN.s + 110, lat: -78, clear: 48 },
   { line: MAIN, s: LENGTH - 330, lat: -70, clear: 40 },
   { line: BERN.line, s: BERN.s + 250, lat: 72, clear: 46 },
   { line: LUZERN.line, s: LUZERN.s + 180, lat: -62, clear: 40 },
   { line: PRAHA.line, s: PRAHA.s + 260, lat: 66, clear: 36 },
   { line: BRNO.line, s: BRNO.s + 240, lat: -66, clear: 38 },
   { line: BUDEJOVICE.line, s: BUDEJOVICE.s + 230, lat: 58, clear: 26 },
+  { line: BERLIN.line, s: BERLIN.s + 250, lat: 62, clear: 42 },
+  { line: BERLIN.line, s: BERLIN.s - 320, lat: -84, clear: 34 },
+  { line: KOLN.line, s: KOLN.s + 10, lat: -78, clear: 66 },
+  { line: FRANKFURT.line, s: FRANKFURT.s + 300, lat: -110, clear: 96 },
+  { line: MUNCHEN.line, s: MUNCHEN.s + 250, lat: -70, clear: 44 },
+  { line: HANDELSKAI.line, s: HANDELSKAI.s + 90, lat: -62, clear: 34 },
 ];
 
 /** Returns a function that moves the Ferris wheel and the fountain. */
 function buildLandmarks(group: THREE.Group, moving: THREE.Group) {
-  const [minster, goldenRoof, wheelPlace, dome, parliament, tower, tyn, petrov, black] = LANDMARKS;
+  const [minster, goldenRoof, wheelPlace, dome, parliament, tower, tyn, petrov, black, gate, alex, koelner, skyline, frauen, millennium] = LANDMARKS;
   const beside = (l: (typeof LANDMARKS)[number]) => facingTrack(l.line, l.s, l.lat, 0);
   const onHill = (h: typeof FORTRESS) => {
     const n = nearest(h.x, h.z);
@@ -604,6 +652,100 @@ function buildLandmarks(group: THREE.Group, moving: THREE.Group) {
       ...[12, 24, 36].map((y) => part(new THREE.BoxGeometry(8.7, 5, 2.2), '#2f3438', 11, y, z)),
     ]),
   ], [beside(tyn)]);
+
+  // Berlin: Brandenburg Gate and the television tower
+  const gateStone = '#d9c9a4';
+  scatter(group, [
+    ...[-22, -11, -4, 4, 11, 22].map((z) => part(new THREE.BoxGeometry(11, 15, 1.6), gateStone, 0, 6.7, z * 0.98)),
+    ...[-5.2, 5.2].flatMap((x) => [-21.5, -11, -4, 4, 11, 21.5].map((z) => part(new THREE.CylinderGeometry(0.85, 1, 15, 14), gateStone, x, 6.7, z))),
+    part(new THREE.BoxGeometry(13, 3.4, 47), gateStone, 0, 15.9), part(new THREE.BoxGeometry(14, 0.7, 48), '#eadfc2', 0, 17.9),
+    part(new THREE.BoxGeometry(9, 3, 22), gateStone, 0, 19.6), part(new THREE.BoxGeometry(4, 1, 7), gateStone, 0, 21.6),
+    // Quadriga
+    ...[-2.4, -0.8, 0.8, 2.4].flatMap((z) => [
+      part(new THREE.BoxGeometry(2.4, 1.1, 0.7), '#4f8a78', 2, 24, z), part(new THREE.BoxGeometry(0.6, 1.6, 0.5).rotateZ(-0.5), '#4f8a78', 3.3, 25, z),
+      ...[1, 3].map((x) => part(new THREE.BoxGeometry(0.25, 1.5, 0.5), '#4f8a78', x, 22.8, z)),
+    ]),
+    part(new THREE.BoxGeometry(1.8, 1.6, 3), '#4f8a78', -1.4, 23.2), part(new THREE.CylinderGeometry(0.3, 0.7, 3.4, 8), '#4f8a78', -1.4, 25.4), part(new THREE.CylinderGeometry(0.08, 0.08, 5, 6), '#4f8a78', -0.5, 26.6),
+    ...[-28, 28].map((z) => part(new THREE.BoxGeometry(12, 8, 8), gateStone, 0, 3.2, z)),
+  ], [beside(gate)]);
+  const tvTower = (ballY: number, ball: number, colors: string[]) => [
+    part(new THREE.CylinderGeometry(ball * 0.34, ball * 0.8, ballY, 16), '#cfd2d1', 0, ballY / 2 - 1),
+    part(new THREE.CylinderGeometry(ball * 0.16, ball * 0.24, 22, 10), colors[1], 0, ballY + ball + 10),
+    ...[0, 1, 2, 3].map((i) => part(new THREE.CylinderGeometry(0.5 - i * 0.08, 0.6 - i * 0.08, 10, 8), i % 2 ? '#ffffff' : '#d8121f', 0, ballY + ball + 26 + i * 10)),
+  ];
+  scatter(group, [
+    ...tvTower(128, 13, ['', '#cfd2d1']), part(new THREE.SphereGeometry(13, 24, 16), '#b9c2c7', 0, 130),
+    part(new THREE.CylinderGeometry(13.1, 13.1, 2.4, 24), '#33495c', 0, 130), part(new THREE.CylinderGeometry(20, 24, 7, 8), '#dfe3e4', 0, 2),
+  ], [beside(alex)]);
+
+  // Stuttgart: television tower on its hill
+  scatter(group, [
+    ...tvTower(78, 7.6, ['', '#cfd2d1']), part(new THREE.CylinderGeometry(7.6, 6, 9, 24), '#8f989d', 0, 80),
+    ...[77.5, 80.5, 83.5].map((y) => part(new THREE.CylinderGeometry(7.8, 7.6, 1.3, 24), '#33495c', 0, y)), part(new THREE.CylinderGeometry(6.4, 7.4, 1, 24), '#e9ecec', 0, 85.4),
+  ], [onHill(TV_HILL)]);
+
+  // Köln: the cathedral right next to the station
+  const dark = '#6f6a62';
+  const buttress = [-1, 1].flatMap((x) => Array.from({ length: 7 }, (_, i) => i * 7.4 - 14).flatMap((z) => [
+    part(new THREE.BoxGeometry(2, 20, 1.5), dark, x * 17, 9, z), part(new THREE.ConeGeometry(1.2, 6, 4), dark, x * 17, 22, z),
+    part(new THREE.BoxGeometry(9, 0.8, 0.8).rotateZ(-x * 0.7), dark, x * 13, 23, z), part(new THREE.BoxGeometry(0.4, 12, 3.4), '#33424e', x * 14.2, 9, z + 3.7),
+    part(new THREE.BoxGeometry(0.4, 13, 3.2), '#33424e', x * 7.8, 27, z + 3.7),
+  ]));
+  scatter(group, [
+    part(new THREE.BoxGeometry(28, 18, 62), dark, 0, 8, 6), part(new THREE.BoxGeometry(15.4, 38, 62), dark, 0, 18, 6), part(gable(16.4, 11, 63), '#4f5a58', 0, 37, 6),
+    part(new THREE.BoxGeometry(44, 36, 14), dark, 0, 17, 16), part(gable(15, 11, 45).rotateY(Math.PI / 2), '#4f5a58', 0, 35, 16),
+    part(new THREE.CylinderGeometry(13, 14, 30, 10), dark, 0, 14, 38), part(new THREE.ConeGeometry(8, 10, 10), '#4f5a58', 0, 38, 38), spire(0, 16, 46, 2.4, 22),
+    ...buttress,
+    ...[-9.4, 9.4].flatMap((x) => [
+      part(new THREE.BoxGeometry(15, 58, 15), dark, x, 28, -32), part(new THREE.CylinderGeometry(5.4, 6.8, 20, 8), dark, x, 66, -32), part(new THREE.ConeGeometry(5.6, 46, 8), '#5f5b54', x, 98.5, -32),
+      ...[[-6.4, -6.4], [6.4, -6.4], [-6.4, 6.4], [6.4, 6.4]].flatMap(([dx, dz]) => [part(new THREE.BoxGeometry(2.6, 62, 2.6), '#7b766c', x + dx, 30, -32 + dz), part(new THREE.ConeGeometry(1.8, 15, 6), dark, x + dx, 68.5, -32 + dz)]),
+      ...[12, 30, 47].flatMap((y) => [-1, 1].map((k) => part(new THREE.BoxGeometry(3.4, 12, 0.4), '#33424e', x + k * 2.6, y, -39.6))),
+      ...[12, 30, 47].flatMap((y) => [-1, 1].map((k) => part(new THREE.BoxGeometry(0.4, 12, 3.4), '#33424e', x + Math.sign(x) * 7.6, y, -32 + k * 2.6))),
+      ...[66].flatMap((y) => [0, 1, 2, 3].map((k) => part(new THREE.BoxGeometry(0.4, 13, 2).translate(5.9, 0, 0).rotateY((k * Math.PI) / 2), '#33424e', x, y, -32))),
+    ]),
+  ], [beside(koelner)]);
+
+  // Frankfurt: towers of the banks
+  const bank = (x: number, z: number, w: number, d: number, h: number, color: string, stripe: string) => [
+    part(new THREE.BoxGeometry(w, h, d), color, x, h / 2 - 1, z),
+    ...Array.from({ length: Math.floor(h / 5) }, (_, i) => part(new THREE.BoxGeometry(w + 0.3, 1.7, d + 0.3), stripe, x, 3 + i * 5, z)),
+  ];
+  scatter(group, [
+    ...bank(-10, -58, 22, 22, 118, '#d9dcdb', '#4f6674'), ...bank(12, -58, 6, 18, 138, '#e9e6da', '#5f6f78'), part(new THREE.CylinderGeometry(0.7, 1, 26, 8), '#c9ced0', 12, 150, -58),
+    ...bank(-16, -12, 18, 16, 96, '#46606f', '#8fb4c6'), ...bank(14, -14, 18, 16, 96, '#46606f', '#8fb4c6'),
+    ...bank(0, 30, 20, 20, 124, '#9a5f4c', '#4a3a38'), part(new THREE.ConeGeometry(14.4, 24, 4).rotateY(Math.PI / 4), '#8a4f40', 0, 135, 30),
+    part(new THREE.CylinderGeometry(12, 12, 104, 28), '#6f98ab', -14, 51, 66), ...Array.from({ length: 20 }, (_, i) => part(new THREE.CylinderGeometry(12.2, 12.2, 1, 28), '#dfe6e8', -14, 4 + i * 5, 66)),
+  ], [beside(skyline)]);
+
+  // München: Frauenkirche
+  const brick = '#a8583f';
+  scatter(group, [
+    part(new THREE.BoxGeometry(22, 26, 56), brick, -2, 12, 2), part(gable(23, 17, 57), '#b5482f', -2, 25, 2),
+    ...Array.from({ length: 8 }, (_, i) => [-13.1, 9.1].map((x) => part(new THREE.BoxGeometry(0.4, 15, 2.6), '#33424e', x, 12, -18 + i * 6.4))).flat(),
+    ...[-12, 8].flatMap((x) => [
+      part(new THREE.BoxGeometry(10.4, 62, 10.4), brick, x, 30, -29), part(new THREE.CylinderGeometry(5, 5.2, 9, 8), brick, x, 65, -29),
+      part(new THREE.SphereGeometry(5.7, 18, 12).scale(1, 1.1, 1), '#5f9a86', x, 72.6, -29), part(new THREE.CylinderGeometry(0.4, 1.3, 5, 8), '#d9b44a', x, 80, -29),
+      ...[16, 34, 50].map((y) => part(new THREE.BoxGeometry(10.7, 6, 2), '#33424e', x, y, -29)),
+      part(new THREE.CylinderGeometry(2.8, 2.8, 0.5, 24).rotateX(Math.PI / 2), '#f4f1e6', x, 57, -34.3),
+    ]),
+  ], [beside(frauen)]);
+
+  // Nürnberg: castle
+  const burg = '#b98f6a';
+  scatter(group, [
+    part(new THREE.BoxGeometry(16, 16, 46), burg, 4, 7), part(gable(17, 10, 47), '#9a4a34', 4, 15),
+    part(new THREE.CylinderGeometry(5.4, 5.8, 40, 20), burg, -10, 19, -22), part(new THREE.CylinderGeometry(6.4, 5.8, 3, 20), '#8a6a4a', -10, 40, -22), part(new THREE.ConeGeometry(6, 9, 20), '#9a4a34', -10, 46, -22),
+    part(new THREE.BoxGeometry(10, 26, 10), burg, -6, 12, 24), part(new THREE.ConeGeometry(8, 10, 4).rotateY(Math.PI / 4), '#9a4a34', -6, 30, 24),
+    part(new THREE.BoxGeometry(40, 9, 74), '#a88a6a', 0, 2), ...Array.from({ length: 9 }, (_, i) => part(new THREE.BoxGeometry(16.3, 2.4, 1.5), '#34495c', 4, 10, -20 + i * 5)),
+  ], [onHill(KAISERBURG)]);
+
+  // Wien: Millennium Tower at the Danube
+  scatter(group, [
+    ...[-7, 7].flatMap((z) => [part(new THREE.CylinderGeometry(11, 11, 118, 26), '#5f8ea8', 0, 58, z), ...Array.from({ length: 29 }, (_, i) => part(new THREE.CylinderGeometry(11.15, 11.15, 0.8, 26), '#dfe7ea', 0, 2 + i * 4, z))]),
+    part(new THREE.CylinderGeometry(5, 5, 10, 18), '#aeb9be', 0, 122), part(new THREE.CylinderGeometry(0.5, 1, 30, 8), '#c9ced0', 0, 141), part(new THREE.BoxGeometry(36, 13, 46), '#b9c2c6', 0, 5.5),
+  ], [beside(millennium)]);
+
+  buildAirport(group);
 
   // Brno: Petrov cathedral
   scatter(group, [
@@ -782,6 +924,58 @@ function buildLandmarks(group: THREE.Group, moving: THREE.Group) {
   };
 }
 
+/** Terminal, control tower, runway and planes at the end of the S-Bahn. */
+function buildAirport(group: THREE.Group) {
+  const { frame, length } = AIRPORT.line;
+  const field = (s: number) => {
+    const f = frame(s);
+    f.pos.y = AIRFIELD.level;
+    return f;
+  };
+  // Seen from the train the airfield is on the left.
+  const s0 = length - 750;
+  const strip = (from: number, to: number, a: number, b: number, color: string, y: number) =>
+    sweep(group, field, from, to, 60, [[a, y], [b, y]], mat(color, 1));
+  strip(length - 420, length + 160, -205, -92, '#a9a9a3', 0.25);
+  strip(s0, length + 400, -262, -240, '#6d7073', 0.2);
+  strip(s0, length + 400, -372, -322, '#55585b', 0.25);
+  for (const a of [length - 300, length + 60]) strip(a, a + 24, -330, -200, '#6d7073', 0.22);
+  const marks: THREE.Matrix4[] = [];
+  for (let s = s0 + 90; s < length + 320; s += 40) marks.push(trackMatrix(field(s), -347, 0.3));
+  const white = '#f4f6f6';
+  scatter(group, [part(new THREE.BoxGeometry(0.9, 0.04, 20), white)], marks);
+  scatter(group, Array.from({ length: 12 }, (_, i) => part(new THREE.BoxGeometry(1.8, 0.04, 26), white, -20 + i * 3.6)), [s0 + 30, length + 370].map((s) => trackMatrix(field(s), -347, 0.3)));
+
+  const middle = length - 130;
+  scatter(group, [
+    part(new THREE.BoxGeometry(34, 14, 230), '#8fa5b0', 0, 6.5), part(new THREE.BoxGeometry(38, 1.2, 236), white, 0, 14),
+    ...Array.from({ length: 58 }, (_, i) => part(new THREE.BoxGeometry(34.5, 13, 0.3), white, 0, 6.5, -114 + i * 4)),
+    ...[4, 9].map((y) => part(new THREE.BoxGeometry(34.4, 0.4, 230), white, 0, y)),
+    ...[-84, -28, 28, 84].map((z) => part(new THREE.BoxGeometry(24, 3.4, 3.6), '#c3cacd', 29, 5, z)),
+  ], [trackMatrix(field(middle), -62, 0)]);
+  // The tower in Wien leans in a slight twist up to its glass top.
+  scatter(group, [
+    ...Array.from({ length: 12 }, (_, i) => part(new THREE.BoxGeometry(9 - i * 0.16, 6.3, 9 - i * 0.16).rotateY(i * 0.13), i % 2 ? '#e3e7e8' : '#d3d9db', 0, 3 + i * 6.2)),
+    part(new THREE.CylinderGeometry(8.4, 6, 5, 12), '#3a5266', 0, 79), part(new THREE.CylinderGeometry(8.8, 8.8, 1, 12), white, 0, 82), part(new THREE.CylinderGeometry(0.2, 0.3, 14, 6), '#d8121f', 0, 89),
+  ], [trackMatrix(field(length - 330), -66, 0)]);
+
+  const plane = (tail: string, belly = white) => [
+    part(new THREE.CapsuleGeometry(2, 29, 8, 18).rotateX(Math.PI / 2), white, 0, 4.4), part(new THREE.CylinderGeometry(1.9, 1.9, 24, 18).rotateX(Math.PI / 2).scale(0.96, 0.7, 1), belly, 0, 3.7),
+    part(new THREE.ConeGeometry(1.8, 7, 14).rotateX(-Math.PI / 2), white, 0, 5, -18),
+    ...[-1, 1].flatMap((x) => [
+      part(new THREE.BoxGeometry(16, 0.35, 4.2).translate(x * 8, 0, 0).rotateY(x * 0.42), '#dfe3e5', x * 1.4, 3.7, 1), part(new THREE.BoxGeometry(6.4, 0.25, 2.2).translate(x * 3.2, 0, 0).rotateY(x * 0.45), '#dfe3e5', x * 0.6, 5.4, -17.4),
+      part(new THREE.CylinderGeometry(1.1, 0.9, 4, 14).rotateX(Math.PI / 2), tail, x * 5.6, 2.5, 1.6), part(new THREE.CylinderGeometry(0.9, 0.9, 0.2, 14).rotateX(Math.PI / 2), '#22272c', x * 5.6, 2.5, 3.6),
+      ...Array.from({ length: 20 }, (_, i) => part(new THREE.BoxGeometry(0.1, 0.45, 0.35), '#2b3a47', x * 1.97, 4.9, -11 + i * 1.15)),
+      part(new THREE.CylinderGeometry(0.55, 0.55, 0.6, 12).rotateZ(Math.PI / 2), '#22272c', x * 2.3, 0.6, -1.6),
+    ]),
+    part(new THREE.BoxGeometry(0.35, 7, 3.6).rotateX(-0.5), tail, 0, 9, -18.6), part(new THREE.BoxGeometry(2.6, 0.7, 0.9), '#2b3a47', 0, 5.3, 15.2), part(new THREE.CylinderGeometry(0.4, 0.4, 0.5, 12).rotateZ(Math.PI / 2), '#22272c', 0, 0.45, 12),
+  ];
+  const parked = (ds: number) => trackMatrix(field(middle + ds), -118, 0.3).multiply(new THREE.Matrix4().makeRotationY(-Math.PI / 2));
+  scatter(group, plane('#d8121f'), [parked(-84), parked(28), trackMatrix(field(length - 520), -251, 0.2)]);
+  scatter(group, plane('#12296b', '#dfe3e5'), [parked(-28)]);
+  scatter(group, plane('#f2b233'), [parked(84), trackMatrix(field(length + 40), -347, 0.3)]);
+}
+
 const leafyTree = () => [
   part(new THREE.CylinderGeometry(0.28, 0.42, 3.2, 6), '#735238', 0, 1.5),
   part(new THREE.IcosahedronGeometry(2.4, 1), '#5c9440', 0, 4.8),
@@ -812,7 +1006,7 @@ function buildNature(group: THREE.Group, roads: THREE.Vector3[]) {
   const tryHouse = (line: Line, s: number, lat: number) => {
     const { x, z } = place(line, s, lat);
     const t = terrain(x, z);
-    if (t.city > 0 || t.n.dist < 30 || t.depth > -20 || WATERS.some((w) => waterAmount(w, x, z) > 0) || t.y > t.n.y + 30) return;
+    if (t.city > 0 || waterAmount(AIRFIELD, x, z) > 0 || t.n.dist < 30 || t.depth > -20 || WATERS.some((w) => waterAmount(w, x, z) > 0) || t.y > t.n.y + 30) return;
     if (isTaken(x, z, 18)) return;
     take(x, z);
     houses[Math.floor(random() * 3)].push(matrix(x, t.y, z, Math.floor(random() * 8) * (Math.PI / 4), 0.9 + random() * 0.35));
@@ -832,7 +1026,7 @@ function buildNature(group: THREE.Group, roads: THREE.Vector3[]) {
   for (const [line, s, lat] of villages) {
     const { x, z } = place(line, s, lat);
     const t = terrain(x, z);
-    if (t.city > 0 || t.n.dist < 60 || t.depth > -40 || WATERS.some((w) => waterAmount(w, x, z) > 0) || isTaken(x, z, 18)) continue;
+    if (t.city > 0 || waterAmount(AIRFIELD, x, z) > 0 || t.n.dist < 60 || t.depth > -40 || WATERS.some((w) => waterAmount(w, x, z) > 0) || isTaken(x, z, 18)) continue;
     churches.push(matrix(x, t.y, z, 0.5 + s));
     take(x, z);
     for (let i = 0; i < 80; i++) tryHouse(line, s + (random() - 0.5) * 300, lat + (random() - 0.5) * 170);
@@ -865,7 +1059,7 @@ function buildNature(group: THREE.Group, roads: THREE.Vector3[]) {
     if (WATERS.some((w) => waterAmount(w, x, z) > 0 && t.y < w.level + 2)) continue;
     if (t.n.dist < 42 && STATIONS.some((st) => st.line === t.n.line && Math.abs(t.n.s - st.s) < PLATFORM_HALF + 20)) continue;
     if (HILLS.some((h) => Math.hypot(h.x - x, h.z - z) < h.r * 0.5)) continue;
-    if (isTaken(x, z, 13)) continue;
+    if (isTaken(x, z, 13) || waterAmount(AIRFIELD, x, z) > 0) continue;
     const list = t.y > t.n.y + 14 || random() < 0.5 ? firs : leafy;
     list.push(matrix(x, t.y - 0.2, z, random() * 6.3, 0.7 + random() * 0.75));
   }

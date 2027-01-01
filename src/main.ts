@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildVehicle } from './engines';
 import { type CabInside, type CarInside, buildCab, buildCarInside } from './inside';
 import { buildMap } from './map';
-import { type Model, dispose } from './parts';
+import { type Model, compact, dispose } from './parts';
 import { buildPerson } from './people';
 import { Route, walk } from './route';
 import { Sim, type Vehicle } from './sim';
@@ -71,7 +71,7 @@ function viewOf(v: Vehicle, last = false) {
       scene.remove(view.model.group);
       dispose(view.model.group);
     }
-    view = { model: buildVehicle(sim.train, v.kind, cabEnd), train: sim.train, last: cabEnd };
+    view = { model: compact(buildVehicle(sim.train, v.kind, cabEnd, true)), train: sim.train, last: cabEnd };
     views.set(v.id, view);
     scene.add(view.model.group);
   }
@@ -119,6 +119,14 @@ function syncTrain() {
         placeVehicle(viewOf(v).model, -d - pitchOf(sim.train, v.kind) / 2, (u) => yardFrame(facing, track, -u));
       }
     });
+  }
+  // Cars of an earlier train that no longer exist
+  const used = new Set([...sim.vehicles, ...Object.values(sim.yards).flat(2).map(({ v }) => v)].map((v) => v.id));
+  for (const [id, { model }] of views) {
+    if (used.has(id)) continue;
+    scene.remove(model.group);
+    dispose(model.group);
+    views.delete(id);
   }
 }
 
@@ -438,9 +446,9 @@ let started = false;
 function buildMenu() {
   renderer.setPixelRatio(1);
   renderer.setSize(480, 270, false);
-  for (const country of ['SBB', 'ÖBB', 'ČD'] as Country[]) {
+  for (const country of ['SBB', 'ÖBB', 'ČD', 'DB'] as Country[]) {
     const title = document.createElement('h2');
-    title.textContent = { SBB: 'SBB: Switzerland', ÖBB: 'ÖBB: Austria', ČD: 'ČD: Czechia' }[country];
+    title.textContent = { SBB: 'SBB: Switzerland', ÖBB: 'ÖBB: Austria', ČD: 'ČD: Czechia', DB: 'DB: Germany' }[country];
     $('cards').append(title);
     for (const t of TRAINS.filter((one) => one.operator === country)) addCard(t);
   }

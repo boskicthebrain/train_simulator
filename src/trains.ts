@@ -21,8 +21,16 @@ const CD = {
   roof: '#8b949c', text: '#0b3f7d', brand: 'ČD', bistro: 'Jídelní vůz', box: '#1c6fb8', boxText: 'ČD CARGO', seat: '#1f5a96',
 };
 
+const DB = {
+  ...SBB, operator: 'DB' as Country, loco: '#e2001a', locoLow: '#e2001a', locoSkirt: '#3b3f45', locoText: 'DB', locoTextSize: 1.2,
+  badge: 'DB', front: '#f3f3f0', body: '#f3f3f0', band: '#20252b', stripe: '#f3f3f0', lowStripe: '#e2001a', skirt: '#9aa0a5', door: '#e6e7e5',
+  roof: '#a3a8ac', text: '#3b3f45', brand: 'ICE', bistro: 'Bordbistro', box: '#e2001a', boxText: 'DB CARGO', seat: '#2f4a7a',
+};
+/** Old blue and cream trains of the Vienna S-Bahn. */
+const SCHNELLBAHN = { body: '#e9e2cc', front: '#1f4f8f', band: '#1f4f8f', stripe: '#1f4f8f', skirt: '#1f4f8f', door: '#1f4f8f', text: '#1f4f8f', seat: '#a8502f' };
+
 /** Train units have a cab at both ends. Their names describe the shape of the nose. */
-export type Nose = 'sharp' | 'tilt' | 'round' | 'blunt' | 'flat' | 'arrow';
+export type Nose = 'sharp' | 'tilt' | 'round' | 'blunt' | 'flat' | 'arrow' | 'ice' | 'wedge';
 
 export type Train = typeof SBB & {
   id: string;
@@ -31,7 +39,7 @@ export type Train = typeof SBB & {
   type: string;
   max: number;
   /** Shape of a box locomotive, the Taurus if missing. */
-  face?: 'vectron' | 'classic' | 'goggles';
+  face?: 'vectron' | 'classic' | 'goggles' | 'rounded';
   /** Double-deck train. */
   double?: boolean;
   /** Runs without electricity. */
@@ -54,16 +62,22 @@ export type Train = typeof SBB & {
   /** Length of the engine or first car, and of the cars. */
   length?: number;
   carLength?: number;
+  /** Coloured line below the windows. */
+  lowStripe?: string;
+  /** Runs on the Vienna S-Bahn. */
+  sbahn?: boolean;
+  /** Text of the yellow displays. */
+  shows?: string;
 };
 
 export const TRAINS: readonly Train[] = [
-  { ...SBB, id: 're460', name: 'Re 460 InterCity', engine: 'box', type: 'Re 460', max: 500 },
+  { ...SBB, id: 're460', name: 'Re 460 InterCity', shows: 'IC 1 Genève', engine: 'box', type: 'Re 460', max: 500 },
   {
-    ...SBB, id: 'giruno', name: 'Giruno', engine: 'sharp', type: 'RABe 501', max: 800,
+    ...SBB, id: 'giruno', shows: 'EC 317 Lugano', name: 'Giruno', engine: 'sharp', type: 'RABe 501', max: 800,
     front: '#f1f1ee', skirt: '#dc0018', stripe: '#f1f1ee', brand: 'Giruno', seat: '#46505c',
   },
   {
-    ...SBB, id: 'flirt', name: 'S-Bahn FLIRT', engine: 'blunt', type: 'RABe 523', max: 450,
+    ...SBB, id: 'flirt', shows: 'S 12 Zürich HB', name: 'S-Bahn FLIRT', engine: 'blunt', type: 'RABe 523', max: 450,
     stripe: '#1f4f9c', skirt: '#1f4f9c', brand: 'S-Bahn', seat: '#27548f',
   },
   {
@@ -75,13 +89,13 @@ export const TRAINS: readonly Train[] = [
     ...SBB, id: 'sbbcargo', name: 'SBB Cargo', engine: 'box', type: 'Re 620', max: 400, locoLow: '#1d4f91', locoText: 'SBB Cargo',
     freight: true, cars: ['container', 'autos', 'tank', 'hopper', 'timber'],
   },
-  { ...OBB, id: 'railjet', name: 'Taurus Railjet', engine: 'box', type: '1116 Taurus', max: 750 },
+  { ...OBB, id: 'railjet', shows: 'RJX 162 Zürich HB', name: 'Taurus Railjet', engine: 'box', type: '1116 Taurus', max: 750 },
   {
-    ...OBB, id: 'cityjet', name: 'Cityjet', engine: 'blunt', type: '4746', max: 450, body: '#eceef0', stripe: '#d3122a',
+    ...OBB, id: 'cityjet', sbahn: true, shows: 'S7 Flughafen Wien', name: 'Cityjet', engine: 'blunt', type: '4746', max: 450, body: '#eceef0', stripe: '#d3122a',
     skirt: '#6d7177', text: '#26282d', brand: 'cityjet', seat: '#b3202f',
   },
   {
-    ...OBB, id: 'nightjet', name: 'Nightjet', engine: 'box', type: '1116 Taurus', max: 600, loco: '#1c2a5e', locoLow: '#141d42',
+    ...OBB, id: 'nightjet', shows: 'NJ 466 Zürich HB', name: 'Nightjet', engine: 'box', type: '1116 Taurus', max: 600, loco: '#1c2a5e', locoLow: '#141d42',
     locoText: 'nightjet', locoTextSize: 1.1, body: '#1c2a5e', band: '#10162f', stripe: '#d3122a', skirt: '#141d42',
     door: '#2c3d80', roof: '#4a5064', brand: 'nightjet', seat: '#2f4286', stars: true,
   },
@@ -97,11 +111,11 @@ export const TRAINS: readonly Train[] = [
 
   // SBB
   {
-    ...SBB, id: 'icn', name: 'ICN tilting train', engine: 'tilt', type: 'RABDe 500', max: 700, front: '#f1f1ee', brand: 'InterCity Neigezug',
+    ...SBB, id: 'icn', shows: 'IC 5 Basel SBB', name: 'ICN tilting train', engine: 'tilt', type: 'RABDe 500', max: 700, front: '#f1f1ee', brand: 'InterCity Neigezug',
     skirt: '#6f757c', cars: ['coach', 'bistro', 'coach'], firstClass: true,
   },
   {
-    ...SBB, id: 'twindexx', name: 'Twindexx double-deck', engine: 'blunt', type: 'RABe 502', max: 600, double: true, firstClass: true,
+    ...SBB, id: 'twindexx', shows: 'IR 13 Buchs SG', name: 'Twindexx double-deck', engine: 'blunt', type: 'RABe 502', max: 600, double: true, firstClass: true,
     stripe: '#dc0018', skirt: '#3b3f45', brand: 'SBB CFF FFS', cars: ['coach', 'coach', 'coach'],
   },
   {
@@ -137,10 +151,10 @@ export const TRAINS: readonly Train[] = [
   },
   {
     ...OBB, id: 'talent', name: 'Talent', engine: 'round', type: '4024', max: 420, body: '#eceef0', stripe: '#d3122a', skirt: '#d3122a', door: '#8c9298',
-    text: '#26282d', brand: 'S-Bahn', seat: '#c2402f',
+    text: '#26282d', brand: 'S-Bahn Wien', seat: '#c2402f', sbahn: true, shows: 'S7 Flughafen Wien',
   },
   {
-    ...OBB, id: 'dosto', name: 'Cityjet double-deck', engine: 'blunt', type: '4736', max: 480, double: true, body: '#eceef0', stripe: '#d3122a', skirt: '#4a4f55',
+    ...OBB, id: 'dosto', shows: 'REX 1 Salzburg', name: 'Cityjet double-deck', engine: 'blunt', type: '4736', max: 480, double: true, body: '#eceef0', stripe: '#d3122a', skirt: '#4a4f55',
     text: '#26282d', brand: 'cityjet', seat: '#b3202f', firstClass: true,
   },
   {
@@ -149,28 +163,28 @@ export const TRAINS: readonly Train[] = [
   },
   // ČD
   {
-    ...CD, id: 'pendolino', name: 'SC Pendolino', engine: 'tilt', type: '680', max: 750, front: '#0b3f7d', body: '#dfe4e8', stripe: '#2f9fdc', skirt: '#0b3f7d',
+    ...CD, id: 'pendolino', shows: 'SC 505 Brno', name: 'SC Pendolino', engine: 'tilt', type: '680', max: 750, front: '#0b3f7d', body: '#dfe4e8', stripe: '#2f9fdc', skirt: '#0b3f7d',
     brand: 'SuperCity Pendolino', cars: ['coach', 'bistro', 'coach'], firstClass: true, slant: '#2f9fdc',
   },
   {
-    ...CD, id: 'cdrailjet', name: 'ČD Railjet', engine: 'box', type: '1216 Taurus', max: 720, loco: '#0b3f7d', locoLow: '#08294f', locoText: 'railjet', locoTextSize: 1.2,
+    ...CD, id: 'cdrailjet', shows: 'RJ 75 Graz Hbf', name: 'ČD Railjet', engine: 'box', type: '1216 Taurus', max: 720, loco: '#0b3f7d', locoLow: '#08294f', locoText: 'railjet', locoTextSize: 1.2,
     body: '#0b3f7d', band: '#0a1c33', stripe: '#2f9fdc', skirt: '#08294f', door: '#2f9fdc', text: '#ffffff', brand: 'railjet', roof: '#5a6470',
     cars: ['coach', 'bistro', 'coach'], slant: '#2f9fdc', firstClass: true,
   },
   {
-    ...CD, id: 'comfortjet', name: 'ComfortJet', engine: 'box', face: 'vectron', type: '193 Vectron', max: 700, slant: '#0b3f7d', locoText: 'ComfortJet', locoTextSize: 0.9,
+    ...CD, id: 'comfortjet', shows: 'EC 176 Berlin', name: 'ComfortJet', engine: 'box', face: 'vectron', type: '193 Vectron', max: 700, slant: '#0b3f7d', locoText: 'ComfortJet', locoTextSize: 0.9,
     body: '#1c6fb8', band: '#0d2036', stripe: '#8fd0f2', skirt: '#0b3f7d', door: '#0b3f7d', text: '#ffffff', brand: 'ComfortJet', roof: '#59646f',
     cars: ['coach', 'bistro', 'coach'], firstClass: true,
   },
   {
-    ...CD, id: 'panter', name: 'RegioPanter', engine: 'blunt', type: '650', max: 480, front: '#2f9fdc', brand: 'RegioPanter', slant: '#2f9fdc', cars: ['coach', 'coach'],
+    ...CD, id: 'panter', shows: 'Os Tábor', name: 'RegioPanter', engine: 'blunt', type: '650', max: 480, front: '#2f9fdc', brand: 'RegioPanter', slant: '#2f9fdc', cars: ['coach', 'coach'],
   },
   {
-    ...CD, id: 'elefant', name: 'CityElefant', engine: 'flat', type: '471', max: 440, double: true, front: '#0b3f7d', body: '#c9d3db', brand: 'CityElefant',
+    ...CD, id: 'elefant', shows: 'S 1 Praha hl.n.', name: 'CityElefant', engine: 'flat', type: '471', max: 440, double: true, front: '#0b3f7d', body: '#c9d3db', brand: 'CityElefant',
     slant: '#0b3f7d',
   },
   {
-    ...CD, id: 'shark', name: 'RegioShark', engine: 'round', type: '844', max: 360, diesel: true, front: '#2f9fdc', brand: 'RegioShark', slant: '#2f9fdc', cars: ['coach'],
+    ...CD, id: 'shark', shows: 'Sp Kutná Hora', name: 'RegioShark', engine: 'round', type: '844', max: 360, diesel: true, front: '#2f9fdc', brand: 'RegioShark', slant: '#2f9fdc', cars: ['coach'],
   },
   {
     ...CD, id: 'brejlovec', name: 'Brejlovec', engine: 'box', face: 'goggles', type: '754 Brejlovec', max: 360, diesel: true, loco: '#b5202a', locoLow: '#e4b43a',
@@ -198,9 +212,44 @@ export const TRAINS: readonly Train[] = [
     ...CD, id: 'cdcargo', name: 'ČD Cargo', engine: 'box', face: 'vectron', type: '383 Vectron', max: 420, locoText: 'ČD Cargo', locoTextSize: 0.95, freight: true,
     cars: ['autos', 'container', 'container', 'tank', 'hopper'],
   },
+  // DB
+  { ...DB, id: 'ice3', name: 'ICE 3', engine: 'ice', type: '403', max: 800, shows: 'ICE 596 Berlin', cars: ['coach', 'bistro', 'coach', 'coach'], firstClass: true },
+  { ...DB, id: 'ice4', name: 'ICE 4', engine: 'wedge', type: '412', max: 750, shows: 'ICE 800 München', cars: ['coach', 'bistro', 'coach', 'coach'], firstClass: true, skirt: '#7d848a' },
+  { ...DB, id: 'icet', name: 'ICE T tilting train', engine: 'ice', type: '411', max: 700, shows: 'ICE 91 Wien', cars: ['coach', 'bistro'], firstClass: true, skirt: '#7d848a' },
+  {
+    ...DB, id: 'br101', name: 'InterCity', engine: 'box', type: '101 013', max: 600, body: '#f3f3f0', brand: 'InterCity', shows: 'IC 2083 Köln', cars: ['coach', 'bistro', 'coach'], firstClass: true,
+  },
+  {
+    ...DB, id: 'ic2', name: 'IC 2 double-deck', engine: 'blunt', type: '4110', max: 560, double: true, brand: 'IC', shows: 'IC 2 Stuttgart', cars: ['coach', 'coach', 'coach'], firstClass: true,
+  },
+  {
+    ...DB, id: 'br103', name: 'Rheingold', engine: 'box', face: 'rounded', type: '103 118', max: 620, loco: '#ece0bd', locoLow: '#8e1f2f', locoSkirt: '#4a4d50', line: '#ece0bd', sixAxles: true, length: 20.2,
+    body: '#ece0bd', band: '#8e1f2f', stripe: '#8e1f2f', lowStripe: undefined, skirt: '#8e1f2f', door: '#8e1f2f', text: '#8e1f2f', brand: 'RHEINGOLD', seat: '#8a4a34', shows: undefined, cars: ['coach', 'bistro', 'coach'], firstClass: true,
+  },
+  {
+    ...DB, id: 'br218', name: 'Regional diesel', engine: 'box', face: 'classic', type: '218 460', max: 380, diesel: true, line: '#f3f3f0', length: 16.4, body: '#e2001a', band: '#b30017', stripe: '#f3f3f0', lowStripe: undefined,
+    skirt: '#6d7177', door: '#f3f3f0', text: '#ffffff', brand: 'DB Regio', seat: '#27548f', shows: 'RB 57 Prien',
+  },
+  {
+    ...DB, id: 'et423', name: 'S-Bahn München', engine: 'round', type: '423', max: 420, front: '#e2001a', body: '#e2001a', band: '#20252b', stripe: '#e2001a', lowStripe: '#f3f3f0', skirt: '#9aa0a5', door: '#f3f3f0',
+    text: '#ffffff', brand: 'S-Bahn München', shows: 'S 1 Flughafen', seat: '#2f5f9f',
+  },
+  {
+    ...DB, id: 'br01', name: 'Express steam', engine: 'steam', type: '01 150', max: 480, loco: '#1b1d20', locoLow: '#1b1d20', locoText: '01 150', wheels: '#c0281e', body: '#3f4f3a', band: '#33402f', stripe: '#d9c58a',
+    lowStripe: undefined, skirt: '#26301f', door: '#33402f', text: '#e8d9a0', brand: 'Deutsche Reichsbahn', seat: '#6b4a2a', roof: '#7f8076', old: true, cars: ['coach', 'coach', 'bistro'],
+  },
+  {
+    ...DB, id: 'dbcargo', name: 'DB Cargo', engine: 'box', type: '185 142', max: 420, locoText: 'DB Cargo', locoTextSize: 0.95, freight: true, cars: ['container', 'autos', 'autos', 'tank', 'hopper'],
+  },
+  // S-Bahn Wien
+  { ...OBB, ...SCHNELLBAHN, id: '4020', name: 'Schnellbahn 4020', engine: 'flat', type: '4020', max: 380, brand: 'Schnellbahn', sbahn: true, shows: 'S7 Flughafen Wien' },
+  {
+    ...OBB, id: 'cat', name: 'City Airport Train', engine: 'box', type: '1016 CAT', max: 480, sbahn: true, double: true, loco: '#8fc31f', locoLow: '#5b6167', locoText: 'CAT', locoTextSize: 1.3,
+    body: '#5b6167', band: '#23282c', stripe: '#8fc31f', skirt: '#8fc31f', door: '#8fc31f', text: '#ffffff', brand: 'City Airport Train', roof: '#7c8287', seat: '#6f9a1c', shows: 'CAT Flughafen Wien', cars: ['coach', 'coach'],
+  },
 ];
 
-const NOSE_LENGTH: Record<Nose, number> = { sharp: 4.8, tilt: 3.8, round: 2.7, blunt: 1.7, flat: 0.6, arrow: 3.6 };
+const NOSE_LENGTH: Record<Nose, number> = { sharp: 4.8, tilt: 3.8, round: 2.7, blunt: 1.7, flat: 0.6, arrow: 3.6, ice: 5.2, wedge: 4.2 };
 export const isUnit = (t: Train) => t.engine in NOSE_LENGTH;
 export const noseLength = (t: Train) => NOSE_LENGTH[t.engine as Nose];
 

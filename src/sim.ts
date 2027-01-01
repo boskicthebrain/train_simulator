@@ -1,6 +1,6 @@
 import { type Leg, Route, plan, walk } from './route';
 import {
-  HOME, PLATFORM_HALF, STATIONS, YARDS,
+  FLORIDSDORF, HOME, PLATFORM_HALF, STATIONS, YARDS,
   type Dir, type Facing, type Joint, type Station, yardClear, yardFrame,
 } from './track';
 import { type Kind, type Train, doorOffsets, pitchOf, seatsOf } from './trains';
@@ -183,7 +183,7 @@ export class Sim {
   /** Puts the train into the first station of its country. */
   start(train: Train) {
     this.setTrain(train, true);
-    const home = HOME[train.operator];
+    const home = train.sbahn ? FLORIDSDORF : HOME[train.operator];
     const { route, u } = Route.through(home.line, home.s, home.terminal === 1 ? -1 : 1, () => false);
     this.route = route;
     for (const v of this.vehicles) v.from = home.terminal ? route.legs[0].dir : 0;
