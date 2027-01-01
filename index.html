@@ -12,6 +12,7 @@
         <small id="nextLabel">Next stop</small>
         <strong id="nextName"></strong>
         <span id="nextDistance"></span>
+        <small id="goal"></small>
       </section>
       <section class="panel" id="people">
         <div id="onboardBox"><b id="onboard"></b><small>on board</small></div>
@@ -21,6 +22,13 @@
       <section class="panel" id="yard" hidden>
         <small>Yard track</small>
         <div id="tracks"></div>
+      </section>
+      <section class="panel" id="switch" hidden>
+        <small>Switch in <b id="switchDistance"></b></small>
+        <div>
+          <button data-key="arrowleft" id="switchLeft"><kbd>←</kbd><span></span></button>
+          <button data-key="arrowright" id="switchRight"><span></span><kbd>→</kbd></button>
+        </div>
       </section>
       <p id="hint"></p>
       <section id="controls">
@@ -36,12 +44,27 @@
           <button data-key=" " class="stop"><b>Stop</b><kbd>Space</kbd></button>
         </div>
         <div class="group small">
+          <button data-key="m" class="map"><b>Map</b><kbd>M</kbd></button>
           <button data-key="c"><b>Connect car</b><kbd>C</kbd></button>
           <button data-key="u"><b>Leave car</b><kbd>U</kbd></button>
           <button data-key="v"><b>Camera</b><kbd>V</kbd></button>
           <button data-key="t"><b>Trains</b><kbd>T</kbd></button>
         </div>
       </section>
+    </div>
+    <div id="map" hidden>
+      <header>
+        <h1 id="mapText">Where do you want to go? Choose a station</h1>
+        <button id="closeMap"><b>Close</b><kbd>M</kbd></button>
+      </header>
+      <div id="mapScroll"><div id="network"></div></div>
+      <footer>
+        <span><i style="background: #2dff6a"></i>Your train</span>
+        <span><i style="background: #ff3b3b"></i>SBB</span>
+        <span><i style="background: #ffffff"></i>ÖBB</span>
+        <span><i style="background: #5cc2ff"></i>ČD</span>
+        <span>Small dots that move are other trains. Your train does not stop at grey villages.</span>
+      </footer>
     </div>
     <main id="menu">
       <h1>Choose your train</h1>

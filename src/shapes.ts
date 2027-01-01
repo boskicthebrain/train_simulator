@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { type Frame, mainFrame } from './track';
+import type { Frame, Line } from './track';
 
 export const PLATFORM_Y = 0.85;
 
@@ -23,11 +23,15 @@ export function part(geometry: THREE.BufferGeometry, color: string, x = 0, y = 0
 
 const CHUNK = 700;
 
+/** Separates the pieces of a profile that has several. */
+export const GAP: [number, number] = [NaN, 0];
+
 /** Sweeps a profile of [sideways, height] points along a track, in chunks so that distant parts are not drawn. */
 export function sweep(
   group: THREE.Group, frame: (u: number) => Frame, from: number, to: number, step: number,
   profile: [number, number][], material: THREE.Material, shadow = false,
 ) {
+  const pairs = profile.slice(1).map((p, i) => [profile[i], p]).filter((pair) => !pair.some(([lat]) => Number.isNaN(lat)));
   for (let start = from; start < to - 0.01; start += CHUNK) {
     const end = Math.min(to, start + CHUNK);
     const rows = Math.max(1, Math.round((end - start) / step));
@@ -35,13 +39,13 @@ export function sweep(
     const index: number[] = [];
     for (let r = 0; r <= rows; r++) {
       const f = frame(start + ((end - start) * r) / rows);
-      for (let k = 0; k < profile.length - 1; k++) {
-        for (const [lat, y] of [profile[k], profile[k + 1]]) {
+      for (const pair of pairs) {
+        for (const [lat, y] of pair) {
           position.push(f.pos.x + f.right.x * lat, f.pos.y + y, f.pos.z + f.right.z * lat);
         }
       }
     }
-    const w = (profile.length - 1) * 2;
+    const w = pairs.length * 2;
     for (let r = 0; r < rows; r++) {
       for (let k = 0; k < w; k += 2) {
         const a = r * w + k;
@@ -68,7 +72,7 @@ export function instances(
 ) {
   const buckets = new Map<number, number[]>();
   places.forEach((m, i) => {
-    const key = Math.floor(m.elements[12] / CHUNK);
+    const key = Math.floor(m.elements[12] / CHUNK) * 1000 + Math.floor(m.elements[14] / CHUNK);
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key)!.push(i);
   });
@@ -100,8 +104,8 @@ export function trackMatrix(f: Frame, lat: number, y: number) {
 }
 const TURN = new THREE.Matrix4().makeRotationY(Math.PI);
 /** Like trackMatrix, but +x always points towards the track. */
-export function facingTrack(s: number, lat: number, y: number) {
-  const m = trackMatrix(mainFrame(s), lat, y);
+export function facingTrack(line: Line, s: number, lat: number, y: number) {
+  const m = trackMatrix(line.frame(s), lat, y);
   return lat < 0 ? m.multiply(TURN) : m;
 }
 

@@ -3,10 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   METAL, PLATFORM_Y, facingTrack, gable, mat, part, scatter, signTexture, sweep, trackMatrix,
 } from './shapes';
-import {
-  LENGTH, PLATFORM_HALF, STATIONS, WIEN, YARDS, ZURICH,
-  type Station, ladderAt, mainFrame, routeFrame, yardFrame,
-} from './track';
+import { type Country, PLATFORM_HALF, STATIONS, YARDS, type Station, ladderAt, routeFrame, yardFrame } from './track';
 
 const HALL_HALF = 70;
 const HALL_WIDTH = 23.6;
@@ -17,6 +14,7 @@ const WINDOW = '#33495c';
 const LOOK = {
   SBB: { sign: ['#1b3f94', '#ffffff'], wall: '#e9e4d8', roof: '#8b3f2e', trim: '#6a4a36' },
   ÖBB: { sign: ['#ffffff', '#b3122a'], wall: '#efc760', roof: '#6d4b3a', trim: '#5c6b4a' },
+  ČD: { sign: ['#0b3f7d', '#ffffff'], wall: '#f0d5b4', roof: '#a5472e', trim: '#2f6b4a' },
 };
 
 /** Station clock, facing +x. */
@@ -29,12 +27,16 @@ const clock = (x: number, y: number, z: number, r: number) => [
 ];
 
 /** Flag on a pole. The cloth points along +z. */
-function flag(country: Station['country'], x: number, y: number, z: number) {
+function flag(country: Country, x: number, y: number, z: number) {
   const parts = [part(new THREE.CylinderGeometry(0.07, 0.09, 9, 8), '#d5d9dc', x, y + 4.5, z)];
   if (country === 'SBB') {
     parts.push(part(new THREE.BoxGeometry(0.06, 2.4, 2.4), '#d8121f', x, y + 7.6, z + 1.25));
     parts.push(part(new THREE.BoxGeometry(0.1, 1.5, 0.46), '#ffffff', x, y + 7.6, z + 1.25));
     parts.push(part(new THREE.BoxGeometry(0.1, 0.46, 1.5), '#ffffff', x, y + 7.6, z + 1.25));
+  } else if (country === 'ČD') {
+    for (const k of [-0.5, 0.5]) parts.push(part(new THREE.BoxGeometry(0.06, 1.05, 3), k > 0 ? '#ffffff' : '#d7141a', x, y + 7.8 + k * 1.05, z + 1.55));
+    const wedge = new THREE.Shape([new THREE.Vector2(0, -1.05), new THREE.Vector2(1.6, 0), new THREE.Vector2(0, 1.05)]);
+    parts.push(part(new THREE.ExtrudeGeometry(wedge, { depth: 0.1, bevelEnabled: false }).translate(0, 0, -0.05).rotateY(-Math.PI / 2), '#11457e', x, y + 7.8, z + 0.05));
   } else {
     for (const k of [-1, 0, 1]) parts.push(part(new THREE.BoxGeometry(0.06, 0.7, 3), k ? '#d8121f' : '#ffffff', x, y + 7.8 + k * 0.7, z + 1.55));
   }
@@ -66,7 +68,7 @@ function buildVillageStation(group: THREE.Group, st: Station, sign: THREE.Materi
       parts.push(part(new THREE.BoxGeometry(0.2, 2.6, 1.7), x === 6 ? trim : WINDOW, wallX, 2.2, z));
     }
   }
-  const at = facingTrack(st.s, 29 * st.side, 0);
+  const at = facingTrack(st.line, st.s, 29 * st.side, 0);
   scatter(group, parts, [at]);
   wallSign(group, sign, at, 6.12, 7.6, 8.4);
 }
@@ -74,7 +76,7 @@ function buildVillageStation(group: THREE.Group, st: Station, sign: THREE.Materi
 /** Front building of a city station, facing +x. `d` is its length. */
 function palace(st: Station, d: number, h: number) {
   const { wall, roof } = LOOK[st.country];
-  const stone = st.country === 'SBB' ? '#d8d2c4' : '#f1e6cf';
+  const stone = { SBB: '#d8d2c4', ÖBB: '#f1e6cf', ČD: '#e3cfae' }[st.country];
   const parts = [
     part(new THREE.BoxGeometry(14, h, d), stone, 0, h / 2 - 0.8),
     part(new THREE.BoxGeometry(15, 0.8, d + 1), wall, 0, h - 0.6),
@@ -101,14 +103,15 @@ function palace(st: Station, d: number, h: number) {
 }
 
 function buildCityStation(group: THREE.Group, st: Station, sign: THREE.Material) {
+  const { frame, length } = st.line;
   const paving = mat('#b4b0a8');
   const line = mat('#f4f1e6');
   const y = PLATFORM_Y;
   const { side } = st;
   const across = (points: [number, number][]) => points.map(([lat, h]): [number, number] => [lat * side, h]);
   for (const [a, b] of [[-13.9, -7.7], [16.35, 22.6]]) {
-    sweep(group, mainFrame, st.s - PLATFORM_HALF, st.s + PLATFORM_HALF, 5, across([[a, -0.75], [a, y], [b, y], [b, -0.75]]), paving, true);
-    sweep(group, mainFrame, st.s - PLATFORM_HALF, st.s + PLATFORM_HALF, 5, across([[a + 0.6, y + 0.015], [a + 0.8, y + 0.015]]), line);
+    sweep(group, frame, st.s - PLATFORM_HALF, st.s + PLATFORM_HALF, 5, across([[a, -0.75], [a, y], [b, y], [b, -0.75]]), paving, true);
+    sweep(group, frame, st.s - PLATFORM_HALF, st.s + PLATFORM_HALF, 5, across([[a + 0.6, y + 0.015], [a + 0.8, y + 0.015]]), line);
   }
 
   const arc = Array.from({ length: 17 }, (_, i): [number, number] => {
@@ -118,8 +121,8 @@ function buildCityStation(group: THREE.Group, st: Station, sign: THREE.Material)
   const glass = new THREE.MeshStandardMaterial({
     color: '#bfe0ee', transparent: true, opacity: 0.22, roughness: 0.1, metalness: 0.2, side: THREE.DoubleSide, depthWrite: false,
   });
-  sweep(group, mainFrame, st.s - HALL_HALF, st.s + HALL_HALF, 7, arc, glass);
-  const iron = st.country === 'SBB' ? '#59707f' : '#4f6b5c';
+  sweep(group, frame, st.s - HALL_HALF, st.s + HALL_HALF, 7, arc, glass);
+  const iron = { SBB: '#59707f', ÖBB: '#4f6b5c', ČD: '#7a4a3c' }[st.country];
   const rib = [
     ...arc.slice(1).map(([x, h], i) => {
       const [px, ph] = arc[i];
@@ -131,10 +134,10 @@ function buildCityStation(group: THREE.Group, st: Station, sign: THREE.Material)
     ]),
   ];
   const ribs: THREE.Matrix4[] = [];
-  for (let s = -HALL_HALF; s <= HALL_HALF; s += 10) ribs.push(trackMatrix(mainFrame(st.s + s), 0, 0));
+  for (let s = -HALL_HALF; s <= HALL_HALF; s += 10) ribs.push(trackMatrix(frame(st.s + s), 0, 0));
   scatter(group, rib, ribs);
   for (const [lat, h] of [arc[0], arc[4], arc[8], arc[12], arc[16]]) {
-    sweep(group, mainFrame, st.s - HALL_HALF, st.s + HALL_HALF, 7, [[lat - 0.2, h], [lat + 0.2, h]], mat(iron), true);
+    sweep(group, frame, st.s - HALL_HALF, st.s + HALL_HALF, 7, [[lat - 0.2, h], [lat + 0.2, h]], mat(iron), true);
   }
 
   for (const end of [-1, 1]) {
@@ -143,20 +146,20 @@ function buildCityStation(group: THREE.Group, st: Station, sign: THREE.Material)
     board.position.set(0, 14.4, end * 0.3);
     const holder = new THREE.Group();
     holder.add(board);
-    holder.applyMatrix4(trackMatrix(mainFrame(st.s + end * HALL_HALF), 0, 0));
+    holder.applyMatrix4(trackMatrix(frame(st.s + end * HALL_HALF), 0, 0));
     group.add(holder);
   }
 
-  const terminal = st === ZURICH ? -14 : st === WIEN ? LENGTH + 14 : undefined;
-  if (terminal !== undefined) {
+  if (st.terminal) {
     // Across the end of the tracks, looking into the hall.
-    const at = trackMatrix(mainFrame(terminal), 0, 0).multiply(new THREE.Matrix4().makeRotationY(st === ZURICH ? -Math.PI / 2 : Math.PI / 2));
+    const at = trackMatrix(frame(st.terminal < 0 ? -14 : length + 14), 0, 0)
+      .multiply(new THREE.Matrix4().makeRotationY((st.terminal * Math.PI) / 2));
     scatter(group, palace(st, 62, 16), [at]);
     wallSign(group, sign, at, 8.75, 13.2, 15);
-    const [from, to] = st === ZURICH ? [-6, 1] : [LENGTH - 1, LENGTH + 6];
-    sweep(group, mainFrame, from, to, 7, [[-HALL_WIDTH, y], [HALL_WIDTH, y]], paving);
+    const [from, to] = st.terminal < 0 ? [-6, 1] : [length - 1, length + 6];
+    sweep(group, frame, from, to, 7, [[-HALL_WIDTH, y], [HALL_WIDTH, y]], paving);
   } else {
-    const at = facingTrack(st.s, 34 * side, 0);
+    const at = facingTrack(st.line, st.s, 34 * side, 0);
     scatter(group, palace(st, 96, 15), [at]);
     wallSign(group, sign, at, 8.75, 12.2, 15);
   }
@@ -168,16 +171,17 @@ export function buildStations(group: THREE.Group) {
   const y = PLATFORM_Y;
   for (const st of STATIONS) {
     const { side } = st;
+    const { frame } = st.line;
     const across = (points: [number, number][]) => points.map(([lat, h]): [number, number] => [lat * side, h]);
     const [a, b] = [st.s - PLATFORM_HALF, st.s + PLATFORM_HALF];
-    sweep(group, mainFrame, a, b, 5, across([[1.72, -0.75], [1.72, y], [8, y], [8, -0.75]]), paving, true);
-    sweep(group, mainFrame, a, b, 5, across([[2.3, y + 0.015], [2.5, y + 0.015]]), line);
-    if (st.village) sweep(group, mainFrame, st.s - 32, st.s + 32, 4, across([[8, -0.6], [24, -0.6]]), paving);
+    sweep(group, frame, a, b, 5, across([[1.72, -0.75], [1.72, y], [8, y], [8, -0.75]]), paving, true);
+    sweep(group, frame, a, b, 5, across([[2.3, y + 0.015], [2.5, y + 0.015]]), line);
+    if (st.village) sweep(group, frame, st.s - 32, st.s + 32, 4, across([[8, -0.6], [24, -0.6]]), paving);
 
     const lamps: THREE.Matrix4[] = [];
     const benches: THREE.Matrix4[] = [];
-    for (let s = -77.5; s <= 77.5; s += 15.5) lamps.push(facingTrack(st.s + s, 7.8 * side, y));
-    for (let s = -75; s <= 75; s += 25) benches.push(facingTrack(st.s + s, 7.1 * side, y));
+    for (let s = -77.5; s <= 77.5; s += 15.5) lamps.push(facingTrack(st.line, st.s + s, 7.8 * side, y));
+    for (let s = -75; s <= 75; s += 25) benches.push(facingTrack(st.line, st.s + s, 7.1 * side, y));
     scatter(group, [
       part(new THREE.CylinderGeometry(0.07, 0.1, 4.6, 8), '#59636c', 0, 2.3),
       part(new THREE.BoxGeometry(1.3, 0.12, 0.3), '#59636c', 0.5, 4.6),
@@ -199,7 +203,7 @@ export function buildStations(group: THREE.Group) {
     for (const ds of [-62, -20, 20, 62]) {
       for (const [parts, material] of [[posts, METAL], [faces, sign]] as const) {
         const mesh = new THREE.Mesh(mergeGeometries(parts), material);
-        mesh.applyMatrix4(facingTrack(st.s + ds, 6.2 * side, y));
+        mesh.applyMatrix4(facingTrack(st.line, st.s + ds, 6.2 * side, y));
         group.add(mesh);
       }
     }

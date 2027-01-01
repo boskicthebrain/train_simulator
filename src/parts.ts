@@ -5,6 +5,7 @@ export const paint = (color: THREE.ColorRepresentation, roughness = 0.45, metaln
   new THREE.MeshStandardMaterial({ color, roughness, metalness });
 
 export const DARK = paint('#25272b', 0.8);
+export const INSULATOR = paint('#8a4a2a', 0.4);
 export const STEEL = paint('#8f959c', 0.35, 0.8);
 export const GLASS = new THREE.MeshStandardMaterial({ color: '#1b2a38', roughness: 0.06, metalness: 0.85 });
 export const LAMP = new THREE.MeshBasicMaterial({ color: '#fff6d8' });
@@ -85,43 +86,112 @@ export function badge(text: string, color: string) {
   return new THREE.Mesh(new THREE.PlaneGeometry(1, 0.375), new THREE.MeshStandardMaterial({ map, roughness: 0.4 }));
 }
 
-const wheelGeometry = (() => {
+const wheelGeometry = (axles: number[]) => {
   const parts: THREE.BufferGeometry[] = [];
-  for (const z of [-1.25, 1.25]) {
+  for (const z of axles) {
     for (const x of [-0.75, 0.75]) {
       parts.push(new THREE.CylinderGeometry(0.46, 0.46, 0.13, 20).rotateZ(Math.PI / 2).translate(x, 0.46, z));
+      parts.push(new THREE.CylinderGeometry(0.13, 0.13, 0.34, 10).rotateZ(Math.PI / 2).translate(x * 1.3, 0.46, z));
     }
     parts.push(new THREE.CylinderGeometry(0.08, 0.08, 1.5, 8).rotateZ(Math.PI / 2).translate(0, 0.46, z));
   }
   return mergeGeometries(parts);
-})();
+};
+const frameGeometry = (half: number) => mergeGeometries([
+  ...[-0.95, 0.95].flatMap((x) => [
+    new THREE.BoxGeometry(0.14, 0.3, 2 * half + 0.8).translate(x, 0.6, 0),
+    new THREE.CylinderGeometry(0.15, 0.15, 0.36, 10).translate(x * 1.08, 0.86, 0.42),
+    new THREE.CylinderGeometry(0.15, 0.15, 0.36, 10).translate(x * 1.08, 0.86, -0.42),
+    new THREE.BoxGeometry(0.1, 0.12, 0.5).translate(x, 0.3, half + 0.62),
+  ]),
+  new THREE.BoxGeometry(1.8, 0.25, 0.8).translate(0, 0.72, 0),
+]);
+const BOGIES = {
+  two: [wheelGeometry([-1.25, 1.25]), frameGeometry(1.25)],
+  three: [wheelGeometry([-1.75, 0, 1.75]), frameGeometry(1.75)],
+};
 
-export function addBogies(group: THREE.Group, offsets: number[]) {
+export function addBogies(group: THREE.Group, offsets: number[], threeAxles = false) {
+  const [wheels, frame] = threeAxles ? BOGIES.three : BOGIES.two;
   return offsets.map((z) => {
     const bogie = new THREE.Group();
-    solid(bogie, wheelGeometry, STEEL);
-    for (const x of [-0.95, 0.95]) box(bogie, DARK, [0.14, 0.32, 3.3], [x, 0.58, 0]);
-    box(bogie, DARK, [1.8, 0.25, 0.8], [0, 0.72, 0]);
+    solid(bogie, wheels, STEEL);
+    solid(bogie, frame, DARK);
     bogie.position.z = z;
     group.add(bogie);
     return bogie;
   });
 }
 
+const buffers = mergeGeometries([-0.85, 0.85].flatMap((x) => [
+  new THREE.CylinderGeometry(0.11, 0.13, 0.42, 14).rotateX(Math.PI / 2).translate(x, 1.02, 0),
+  new THREE.CylinderGeometry(0.22, 0.22, 0.07, 18).rotateX(Math.PI / 2).translate(x, 1.02, 0.22),
+]));
+const hoses = mergeGeometries([
+  new THREE.BoxGeometry(0.16, 0.22, 0.7).translate(0, 0.98, 0.02),
+  new THREE.TorusGeometry(0.12, 0.035, 6, 14).translate(0, 0.72, 0.28),
+  ...[-0.42, 0.42].map((x) => new THREE.TorusGeometry(0.16, 0.03, 6, 12, Math.PI).rotateX(Math.PI).rotateY(0.6).translate(x, 0.82, 0.14)),
+]);
+
+/** Buffers, hook and brake hoses. */
 export function addCouplings(group: THREE.Object3D, half: number, ends = [-1, 1]) {
   for (const end of ends) {
-    box(group, DARK, [0.28, 0.28, 0.8], [0, 0.95, end * (half + 0.15)]);
-    for (const x of [-0.85, 0.85]) box(group, STEEL, [0.4, 0.3, 0.3], [x, 1.02, end * (half + 0.15)]);
+    for (const [geometry, material] of [[buffers, STEEL], [hoses, DARK]] as const) {
+      const mesh = solid(group, geometry, material);
+      mesh.position.z = end * (half + 0.15);
+      if (end < 0) mesh.rotation.y = Math.PI;
+    }
   }
 }
 
 export function addPantograph(group: THREE.Object3D, z: number, up: boolean, base = 4.1) {
-  box(group, DARK, [1.4, 0.12, 1.8], [0, base, z]);
-  const lower = box(group, STEEL, [0.1, 0.1, 1.7], [0, up ? 4.55 : base + 0.1, z]);
-  const upper = box(group, STEEL, [0.08, 0.08, 1.7], [0, up ? 5.15 : base + 0.18, z]);
-  if (up) {
-    lower.rotation.x = -0.45;
-    upper.rotation.x = 0.4;
+  box(group, DARK, [1.4, 0.08, 1.8], [0, base + 0.12, z]);
+  for (const x of [-0.6, 0.6]) {
+    for (const dz of [-0.75, 0.75]) {
+      solid(group, new THREE.CylinderGeometry(0.07, 0.1, 0.2, 10), INSULATOR).position.set(x, base + 0.02, z + dz);
+    }
   }
-  box(group, DARK, [1.7, 0.06, 0.3], [0, up ? 5.5 : base + 0.26, z - (up ? 0.75 : 0)]);
+  const reach = (5.5 - base) / 2;
+  const lower = box(group, STEEL, [0.1, 0.1, 1.7], [0, up ? base + reach * 0.55 : base + 0.2, z]);
+  const upper = box(group, STEEL, [0.08, 0.08, 1.7], [0, up ? base + reach * 1.5 : base + 0.28, z]);
+  if (up) {
+    lower.rotation.x = -Math.asin(Math.min(0.9, reach / 1.7));
+    upper.rotation.x = Math.asin(Math.min(0.9, reach / 1.7));
+  }
+  box(group, DARK, [1.7, 0.06, 0.3], [0, up ? 5.5 : base + 0.34, z - (up ? 0.75 : 0)]);
+}
+
+/** Frees the memory of a model that is not needed any more. */
+export function dispose(object: THREE.Object3D) {
+  object.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    o.geometry.dispose();
+    for (const m of [o.material].flat()) (m as THREE.MeshStandardMaterial).map?.dispose();
+  });
+}
+
+/** Joins all parts with the same material, for trains that are only seen from outside. */
+export function bake(model: Model) {
+  model.group.updateMatrixWorld(true);
+  const parts = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  model.group.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const source = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    if (!source.getAttribute('uv')) source.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(source.getAttribute('position').count * 2), 2));
+    source.applyMatrix4(o.matrixWorld);
+    const materials = [o.material].flat() as THREE.Material[];
+    const pieces = Array.isArray(o.material) ? source.groups : [{ start: 0, count: source.getAttribute('position').count, materialIndex: 0 }];
+    for (const { start, count, materialIndex } of pieces) {
+      const piece = new THREE.BufferGeometry();
+      for (const name of ['position', 'normal', 'uv']) {
+        const { array, itemSize } = source.getAttribute(name) as THREE.BufferAttribute;
+        piece.setAttribute(name, new THREE.BufferAttribute(array.slice(start * itemSize, (start + count) * itemSize), itemSize));
+      }
+      const material = materials[materialIndex ?? 0];
+      parts.set(material, [...(parts.get(material) ?? []), piece]);
+    }
+  });
+  const group = new THREE.Group();
+  for (const [material, pieces] of parts) solid(group, mergeGeometries(pieces), material);
+  return { group, bogieOffset: model.bogieOffset };
 }

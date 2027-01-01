@@ -1,7 +1,78 @@
 import * as THREE from 'three';
 
-// Control points: x, z, height. The line runs from Zürich to Wien and x always increases.
-const POINTS: [number, number, number][] = [
+const UP = new THREE.Vector3(0, 1, 0);
+const STEP_LENGTH = 2;
+
+export interface Frame {
+  pos: THREE.Vector3;
+  tan: THREE.Vector3;
+  right: THREE.Vector3;
+}
+
+export const smooth = (x: number, a = 0, b = 1) => THREE.MathUtils.smoothstep(x, a, b);
+
+export type Dir = 1 | -1;
+
+/** One railway line. Positions on it are metres `s` from its start. */
+export class Line {
+  samples: THREE.Vector3[] = [];
+  length: number;
+  step: number;
+  bridges: [number, number][] = [];
+  tunnels: [number, number][] = [];
+  private n: number;
+
+  constructor(public id: string, public index: number, points: THREE.Vector3[]) {
+    const along = [0];
+    for (let i = 1; i < points.length; i++) along.push(along[i - 1] + points[i].distanceTo(points[i - 1]));
+    this.length = along[along.length - 1];
+    this.n = Math.round(this.length / STEP_LENGTH);
+    this.step = this.length / this.n;
+    let k = 0;
+    for (let i = 0; i <= this.n; i++) {
+      const d = Math.min(i * this.step, this.length);
+      while (k < points.length - 2 && along[k + 1] < d) k++;
+      this.samples.push(points[k].clone().lerp(points[k + 1], (d - along[k]) / (along[k + 1] - along[k])));
+    }
+  }
+
+  private position(s: number) {
+    const f = THREE.MathUtils.clamp(s, 0, this.length) / this.step;
+    const i = Math.min(Math.floor(f), this.n - 1);
+    return this.samples[i].clone().lerp(this.samples[i + 1], f - i);
+  }
+
+  frame = (s: number): Frame => {
+    const c = THREE.MathUtils.clamp(s, 0, this.length);
+    const tan = this.position(c + 2).sub(this.position(c - 2)).normalize();
+    const pos = this.position(c).addScaledVector(tan, s - c);
+    return { pos, tan, right: tan.clone().cross(UP).normalize() };
+  };
+
+  /** Closest position on this line. */
+  at(x: number, z: number) {
+    let best = Infinity;
+    let s = 0;
+    this.samples.forEach((p, i) => {
+      const d = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (d < best) [best, s] = [d, i * this.step];
+    });
+    return s;
+  }
+
+  /** Metres inside the closest tunnel, negative outside. */
+  tunnelDepth(s: number) {
+    let depth = -Infinity;
+    for (const [a, b] of this.tunnels) depth = Math.max(depth, (b - a) / 2 - Math.abs(s - (a + b) / 2));
+    return depth;
+  }
+}
+
+type Point = [x: number, z: number, height: number];
+const LINES: Line[] = [];
+
+// Zürich - Buchs - St. Anton - Innsbruck - Salzburg - Melk - Wien
+const MAIN_POINTS: Point[] = [
   [-10000, 0, 6], [-9800, 0, 6], [-9600, 0, 6], [-9400, 0, 6], [-9100, -40, 6], [-8800, -160, 7], [-8500, -310, 9],
   [-8150, -390, 10], [-7800, -330, 9], [-7500, -180, 7], [-7250, -50, 5], [-7050, 10, 5], [-6850, 20, 5], [-6650, 20, 5],
   [-6350, -40, 8], [-6050, -210, 14], [-5750, -360, 18], [-5450, -370, 20], [-5200, -240, 18], [-4900, -120, 17], [-4550, -60, 16],
@@ -14,98 +85,222 @@ const POINTS: [number, number, number][] = [
   [6200, 40, 6], [6500, 130, 7], [6800, 220, 8], [7100, 260, 9], [7400, 225, 9], [7700, 100, 9], [8000, -25, 7],
   [8300, -75, 6], [8550, -80, 6], [8800, -80, 6], [9000, -80, 6], [9250, -80, 6], [9500, -80, 6], [9750, -80, 6],
 ];
+const mainCurve = new THREE.CatmullRomCurve3(MAIN_POINTS.map(([x, z, y]) => new THREE.Vector3(x, y, z)), false, 'centripetal');
+export const MAIN = new Line('main', 0, mainCurve.getPoints(20000));
+LINES.push(MAIN);
+export const LENGTH = MAIN.length;
 
-const curve = new THREE.CatmullRomCurve3(
-  POINTS.map(([x, z, y]) => new THREE.Vector3(x, y, z)),
-  false,
-  'centripetal',
-);
-curve.arcLengthDivisions = 12000;
-
-export const LENGTH = curve.getLength();
-const N = Math.round(LENGTH / 2);
-const STEP = LENGTH / N;
-const samples = curve.getSpacedPoints(N);
-const UP = new THREE.Vector3(0, 1, 0);
-
-export interface Frame {
-  pos: THREE.Vector3;
-  tan: THREE.Vector3;
-  right: THREE.Vector3;
+/** A branch leaves or joins the main line at `s`. */
+export interface Joint {
+  branch: Line;
+  end: 'start' | 'end';
+  s: number;
+  /** Trains going this way on the main line can turn off onto the branch. */
+  dir: Dir;
+  /** The branch turns off to the left (-1) or right (1). */
+  side: Dir;
 }
+export const JOINTS: Joint[] = [];
 
-export const smooth = (x: number, a = 0, b = 1) => THREE.MathUtils.smoothstep(x, a, b);
-
-function samplePos(s: number) {
-  const f = THREE.MathUtils.clamp(s, 0, LENGTH) / STEP;
-  const i = Math.min(Math.floor(f), N - 1);
-  return samples[i].clone().lerp(samples[i + 1], f - i);
-}
-
-export function mainFrame(s: number): Frame {
-  const c = THREE.MathUtils.clamp(s, 0, LENGTH);
-  const tan = samplePos(c + 2).sub(samplePos(c - 2)).normalize();
-  const pos = samplePos(c).addScaledVector(tan, s - c);
-  return { pos, tan, right: tan.clone().cross(UP).normalize() };
-}
-
-/** Closest point of the line. `lat` is the signed sideways offset, positive is right. */
-export function nearest(x: number, z: number) {
-  let lo = 0;
-  let hi = N;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (samples[mid].x < x) lo = mid;
-    else hi = mid;
-  }
-  let best = Infinity;
-  let bi = lo;
-  const look = (from: number, to: number, step: number) => {
-    for (let i = Math.max(0, from); i <= Math.min(N, to); i += step) {
-      const dx = samples[i].x - x;
-      const dz = samples[i].z - z;
-      const d = dx * dx + dz * dz;
-      if (d < best) {
-        best = d;
-        bi = i;
-      }
-    }
+/** All branches leave the main line eastwards and join it eastwards again, or end at a terminal station. */
+function branch(id: string, from: number, points: Point[], to?: number) {
+  const s0 = MAIN.at(from, 0);
+  const knots = points.map(([x, z, y]) => new THREE.Vector3(x, y, z));
+  const start = MAIN.frame(s0);
+  knots.unshift(start.pos);
+  const s1 = to === undefined ? undefined : MAIN.at(to, MAIN_POINTS.reduce((a, b) => (Math.abs(b[0] - to) < Math.abs(a[0] - to) ? b : a))[1]);
+  const finish = s1 === undefined ? undefined : MAIN.frame(s1);
+  if (finish) knots.push(finish.pos);
+  const last = knots.length - 1;
+  const tangent = (i: number) => {
+    if (i === 0) return start.tan.clone();
+    if (i === last) return finish ? finish.tan.clone() : knots[i].clone().sub(knots[i - 1]).normalize();
+    const [a, b] = [knots[i].clone().sub(knots[i - 1]), knots[i + 1].clone().sub(knots[i])];
+    const [la, lb] = [a.length(), b.length()];
+    return a.multiplyScalar(lb / la).add(b.multiplyScalar(la / lb)).normalize();
   };
-  look(lo - 300, lo + 300, 10);
-  look(bi - 10, bi + 10, 1);
-  const a = Math.min(bi, N - 1);
+  const dense: THREE.Vector3[] = [];
+  for (let i = 0; i < last; i++) {
+    const reach = knots[i].distanceTo(knots[i + 1]) / 3;
+    const bend = new THREE.CubicBezierCurve3(
+      knots[i], knots[i].clone().addScaledVector(tangent(i), reach),
+      knots[i + 1].clone().addScaledVector(tangent(i + 1), -reach), knots[i + 1],
+    );
+    dense.push(...bend.getPoints(400).slice(i ? 1 : 0));
+  }
+  const line = new Line(id, LINES.length, dense);
+  LINES.push(line);
+  const add = (end: Joint['end'], s: number, dir: Dir, away: THREE.Vector3) => {
+    const f = MAIN.frame(s);
+    const side = Math.sign(away.clone().sub(f.pos).dot(f.right)) * dir as Dir;
+    JOINTS.push({ branch: line, end, s, dir, side });
+  };
+  add('start', s0, 1, line.frame(250).pos);
+  if (s1 !== undefined) add('end', s1, -1, line.frame(line.length - 250).pos);
+  return line;
+}
+
+// Zürich - Basel - Bern - Montreux - Genève
+export const WEST = branch('west', -8950, [
+  [-8790, -330, 7], [-8800, -700, 8], [-9050, -1050, 8], [-9450, -1300, 7], [-9900, -1430, 6],
+  [-10350, -1450, 6], [-10600, -1450, 6], [-10850, -1450, 6], [-11100, -1450, 6],
+  [-11500, -1360, 7], [-11900, -1100, 9], [-12250, -750, 10], [-12600, -500, 9],
+  [-12950, -430, 8], [-13200, -430, 8], [-13450, -430, 8], [-13700, -430, 8],
+  [-14050, -330, 9], [-14350, -50, 11], [-14520, 350, 11], [-14660, 750, 9],
+  [-14850, 1100, 8], [-15000, 1300, 8], [-15150, 1500, 8], [-15300, 1700, 8],
+  [-15580, 1950, 7], [-15960, 2080, 6], [-16350, 2100, 6], [-16600, 2100, 6], [-16850, 2100, 6], [-17100, 2100, 6],
+]);
+
+// Zürich - Luzern - Göschenen - Lugano - St. Moritz - Innsbruck
+export const SOUTH = branch('gotthard', -8800, [
+  [-8580, -200, 8], [-8480, 0, 8], [-8455, 260, 8], [-8520, 560, 8], [-8700, 880, 8], [-8930, 1210, 7], [-9130, 1550, 6],
+  [-9300, 1900, 6], [-9400, 2130, 6], [-9500, 2360, 6], [-9600, 2590, 6], [-9700, 2820, 6],
+  [-9790, 3180, 9], [-9730, 3560, 13], [-9510, 3900, 18], [-9220, 4180, 21],
+  [-9000, 4350, 22], [-8800, 4500, 22], [-8600, 4650, 22], [-8400, 4800, 22],
+  [-8100, 5030, 22], [-7800, 5270, 20], [-7480, 5520, 17], [-7150, 5700, 13],
+  [-6900, 5770, 11], [-6650, 5780, 10], [-6400, 5780, 10], [-6150, 5780, 10],
+  [-5800, 5700, 11], [-5450, 5450, 14], [-5200, 5100, 18], [-5040, 4700, 22], [-4950, 4320, 25],
+  [-4900, 4060, 26], [-4850, 3810, 26], [-4800, 3560, 26], [-4750, 3310, 26],
+  [-4600, 2920, 24], [-4300, 2530, 20], [-3950, 2180, 17], [-3600, 1820, 16], [-3300, 1420, 16], [-3010, 970, 16],
+  [-2760, 510, 16], [-2530, 130, 16], [-2290, -90, 16],
+], -1950);
+
+// Salzburg - České Budějovice - Tábor - Praha - Kutná Hora - Brno - Břeclav - Wien
+export const NORTH = branch('north', 4150, [
+  [4420, 130, 8], [4590, -180, 8], [4620, -580, 9], [4450, -1000, 10], [4200, -1390, 10],
+  [4000, -1680, 10], [3850, -1880, 10], [3700, -2080, 10], [3550, -2280, 10],
+  [3320, -2640, 11], [3190, -3030, 13], [3150, -3400, 14],
+  [3150, -3650, 14], [3150, -3900, 14], [3150, -4150, 14], [3160, -4420, 14], [3270, -4820, 12], [3520, -5200, 10], [3870, -5500, 8],
+  [4250, -5680, 6], [4600, -5745, 6], [4850, -5750, 6], [5100, -5750, 6], [5350, -5750, 6],
+  [5700, -5720, 7], [6100, -5590, 9], [6440, -5350, 10],
+  [6700, -5120, 10], [6880, -4950, 10], [7060, -4780, 10], [7240, -4610, 10],
+  [7510, -4300, 11], [7660, -3960, 11], [7840, -3620, 9],
+  [8050, -3400, 7], [8230, -3230, 7], [8410, -3060, 7], [8590, -2890, 7],
+  [8800, -2590, 7], [8850, -2240, 6], [8750, -1950, 6], [8640, -1730, 6], [8530, -1510, 6], [8420, -1290, 6],
+  [8220, -980, 6], [8040, -680, 6], [7990, -380, 6], [8070, -170, 6],
+], 8290);
+
+// Salzburg - Bischofshofen - Villach - Graz - Semmering - Wien
+export const ALPS = branch('alps', 3250, [
+  [3530, 230, 7], [3620, 560, 8], [3500, 960, 9], [3230, 1360, 11], [3010, 1770, 14],
+  [2950, 2100, 16], [2950, 2350, 16], [2950, 2600, 16], [2950, 2850, 16],
+  [3040, 3250, 18], [3280, 3610, 20], [3600, 3920, 20], [3950, 4160, 17],
+  [4300, 4280, 13], [4550, 4300, 12], [4800, 4300, 12], [5050, 4300, 12],
+  [5400, 4220, 12], [5700, 4000, 10], [6000, 3760, 9], [6350, 3620, 8],
+  [6600, 3600, 8], [6850, 3600, 8], [7100, 3600, 8], [7440, 3520, 9], [7690, 3280, 12], [7750, 2960, 15],
+  [7650, 2700, 16], [7550, 2470, 16], [7450, 2240, 16], [7350, 2010, 16],
+  [7140, 1700, 14], [6800, 1450, 12], [6450, 1250, 10], [6260, 980, 9], [6330, 660, 8], [6580, 400, 8],
+], 6950);
+
+export { LINES };
+
+// ---- Closest track
+
+const COARSE = 10;
+const coarse = LINES.flatMap((line) => line.samples.flatMap((p, i) => (i % COARSE ? [] : [{ line, i, x: p.x, z: p.z, y: p.y }])));
+const CELL = 64;
+const near = new Map<number, typeof coarse>();
+const key = (i: number, k: number) => (i + 2000) * 4096 + (k + 2000);
+
+function candidates(x: number, z: number) {
+  const [i, k] = [Math.floor(x / CELL), Math.floor(z / CELL)];
+  const id = key(i, k);
+  let list = near.get(id);
+  if (!list) {
+    const [cx, cz] = [(i + 0.5) * CELL, (k + 0.5) * CELL];
+    let best = Infinity;
+    for (const c of coarse) best = Math.min(best, (c.x - cx) ** 2 + (c.z - cz) ** 2);
+    const reach = (Math.sqrt(best) + CELL * 1.42 + 24) ** 2;
+    list = coarse.filter((c) => (c.x - cx) ** 2 + (c.z - cz) ** 2 <= reach);
+    near.set(id, list);
+  }
+  return list;
+}
+
+function refine(line: Line, around: number, x: number, z: number) {
+  const { samples, step } = line;
+  const n = samples.length - 1;
+  let best = Infinity;
+  let bi = around;
+  for (let i = Math.max(0, around - COARSE); i <= Math.min(n, around + COARSE); i++) {
+    const d = (samples[i].x - x) ** 2 + (samples[i].z - z) ** 2;
+    if (d < best) [best, bi] = [d, i];
+  }
+  const a = Math.min(bi, n - 1);
   const p = samples[a];
   const q = samples[a + 1];
-  const tx = (q.x - p.x) / STEP;
-  const tz = (q.z - p.z) / STEP;
+  const tx = (q.x - p.x) / step;
+  const tz = (q.z - p.z) / step;
   const dx = x - p.x;
   const dz = z - p.z;
-  const forward = THREE.MathUtils.clamp(dx * tx + dz * tz, -STEP * 1.5, STEP * 1.5);
+  const forward = THREE.MathUtils.clamp(dx * tx + dz * tz, -step * 1.5, step * 1.5);
   return {
-    s: a * STEP + forward,
+    line,
+    s: a * step + forward,
     dist: Math.hypot(dx - forward * tx, dz - forward * tz),
     lat: dz * tx - dx * tz,
-    y: p.y + ((q.y - p.y) * forward) / STEP,
+    y: p.y + ((q.y - p.y) * forward) / step,
   };
 }
 
-const at = (x: number) => nearest(x, POINTS.find((p) => p[0] === x)![1]).s;
+const bestD = new Float64Array(LINES.length);
+const bestI = new Int32Array(LINES.length);
+/** Closest point of all lines. `lat` is the signed sideways offset, positive is right. */
+export function nearest(x: number, z: number) {
+  bestD.fill(Infinity);
+  for (const c of candidates(x, z)) {
+    const d = (c.x - x) ** 2 + (c.z - z) ** 2;
+    if (d < bestD[c.line.index]) {
+      bestD[c.line.index] = d;
+      bestI[c.line.index] = c.i;
+    }
+  }
+  const limit = (Math.sqrt(Math.min(...bestD)) + 11) ** 2;
+  let result: ReturnType<typeof refine> | undefined;
+  for (const line of LINES) {
+    if (bestD[line.index] > limit) continue;
+    const r = refine(line, bestI[line.index], x, z);
+    if (!result || r.dist < result.dist) result = r;
+  }
+  return result!;
+}
+
+/** Three tracks lie next to each other: the player's in the middle and one for the traffic each way on its left. */
+export const LANE = { 1: -4.6, [-1]: -9.2 } as Record<Dir, number>;
+
+/** Whether a place is on or right next to the tracks of a line other than `own`. */
+export function onOtherTracks(own: Line, x: number, z: number, margin: number) {
+  return LINES.some((line) => {
+    if (line === own) return false;
+    let best = Infinity;
+    let bi = 0;
+    for (let i = 0; i < line.samples.length; i += COARSE) {
+      const d = (line.samples[i].x - x) ** 2 + (line.samples[i].z - z) ** 2;
+      if (d < best) [best, bi] = [d, i];
+    }
+    if (best > 60 ** 2) return false;
+    const { lat, dist } = refine(line, bi, x, z);
+    return dist < 40 && lat > LANE[-1] - 2 - margin && lat < 2 + margin;
+  });
+}
+
+// ---- Yards
 
 /** A train facing 1 drives from Zürich to Wien, a train facing -1 drives back. */
-export type Facing = 1 | -1;
+export type Facing = Dir;
 
 /** Position in driving direction: 0 is the buffer stop behind the train's first station. */
 export function routeFrame(facing: Facing, u: number): Frame {
-  if (facing === 1) return mainFrame(u);
-  const f = mainFrame(LENGTH - u);
+  return facing === 1 ? MAIN.frame(u) : flip(MAIN.frame(LENGTH - u));
+}
+export function flip(f: Frame) {
   f.tan.negate();
   f.right.negate();
   return f;
 }
-export const lineS = (facing: Facing, u: number) => (facing === 1 ? u : LENGTH - u);
 
 /**
- * Each end of the line has a yard. Its tracks leave the main track at the junction and run
+ * Zürich and Wien have a yard. Its tracks leave the main track at the junction and run
  * backwards from there on the left side, seen in driving direction. `tracks` are sideways distances.
  */
 export const YARDS: Record<Facing, { name: string; junction: number; length: number; tracks: number[] }> = {
@@ -144,70 +339,169 @@ export function yardFrame(facing: Facing, track: number, d: number): Frame {
   return shifted((u) => routeFrame(facing, u), junction - d, (u) => -yardOffset(tracks[track], junction - u));
 }
 
+// ---- Stations
+
+export type Country = 'SBB' | 'ÖBB' | 'ČD';
 export const PLATFORM_HALF = 85;
-/** `side` is the platform side seen from Zürich to Wien: 1 is right, -1 is left. */
+/** `side` is the platform side seen along the line: 1 is right, -1 is left. */
 export interface Station {
   name: string;
+  line: Line;
   s: number;
-  side: 1 | -1;
-  country: 'SBB' | 'ÖBB';
+  side: Dir;
+  country: Country;
   /** Only trains of the same country stop in villages. */
   village: boolean;
+  /** The line begins (-1) or ends (1) here. */
+  terminal?: Dir;
 }
+const station = (name: string, line: Line, country: Country, village: boolean, x: number, z: number): Station =>
+  ({ name, line, s: line.at(x, z), side: 1, country, village });
 export const STATIONS: Station[] = [
-  { name: 'Zürich HB', s: 110, side: 1, country: 'SBB', village: false },
-  { name: 'Buchs SG', s: at(-6850), side: 1, country: 'SBB', village: true },
-  { name: 'St. Anton', s: at(-3850), side: 1, country: 'ÖBB', village: true },
-  { name: 'Innsbruck Hbf', s: at(-350), side: 1, country: 'ÖBB', village: false },
-  { name: 'Salzburg Hbf', s: at(2650), side: 1, country: 'ÖBB', village: false },
-  { name: 'Melk', s: at(5700), side: 1, country: 'ÖBB', village: true },
-  { name: 'Wien Hbf', s: LENGTH - 110, side: -1, country: 'ÖBB', village: false },
+  { name: 'Zürich HB', line: MAIN, s: 110, side: 1, country: 'SBB', village: false, terminal: -1 },
+  station('Buchs SG', MAIN, 'SBB', true, -6850, 20),
+  station('St. Anton', MAIN, 'ÖBB', true, -3850, -40),
+  station('Innsbruck Hbf', MAIN, 'ÖBB', false, -350, -20),
+  station('Salzburg Hbf', MAIN, 'ÖBB', false, 2650, -100),
+  station('Melk', MAIN, 'ÖBB', true, 5700, 0),
+  { name: 'Wien Hbf', line: MAIN, s: LENGTH - 110, side: -1, country: 'ÖBB', village: false, terminal: 1 },
+  station('Basel SBB', WEST, 'SBB', false, -10725, -1450),
+  station('Bern', WEST, 'SBB', false, -13325, -430),
+  station('Montreux', WEST, 'SBB', true, -15075, 1400),
+  { name: 'Genève', line: WEST, s: WEST.length - 110, side: 1, country: 'SBB', village: false, terminal: 1 },
+  station('Luzern', SOUTH, 'SBB', false, -9500, 2360),
+  station('Göschenen', SOUTH, 'SBB', true, -8800, 4500),
+  station('Lugano', SOUTH, 'SBB', false, -6525, 5780),
+  station('St. Moritz', SOUTH, 'SBB', true, -4825, 3685),
+  station('Č. Budějovice', NORTH, 'ČD', false, 3775, -1980),
+  station('Tábor', NORTH, 'ČD', true, 3150, -3900),
+  station('Praha hl.n.', NORTH, 'ČD', false, 4975, -5750),
+  station('Kutná Hora', NORTH, 'ČD', true, 6970, -4865),
+  station('Brno hl.n.', NORTH, 'ČD', false, 8320, -3145),
+  station('Břeclav', NORTH, 'ČD', true, 8585, -1620),
+  station('Bischofshofen', ALPS, 'ÖBB', true, 2950, 2475),
+  station('Villach Hbf', ALPS, 'ÖBB', false, 4675, 4300),
+  station('Graz Hbf', ALPS, 'ÖBB', false, 6850, 3600),
+  station('Semmering', ALPS, 'ÖBB', true, 7500, 2355),
 ];
+const named = (name: string) => STATIONS.find((st) => st.name.startsWith(name))!;
 export const [ZURICH, BUCHS, ST_ANTON, INNSBRUCK, SALZBURG, MELK, WIEN] = STATIONS;
+export const [BASEL, BERN, GENEVE, LUZERN, LUGANO, BUDEJOVICE, PRAHA, BRNO, VILLACH, GRAZ] =
+  ['Basel', 'Bern', 'Genève', 'Luzern', 'Lugano', 'Č.', 'Praha', 'Brno', 'Villach', 'Graz'].map(named);
+/** Station where the trains of a country start. */
+export const HOME: Record<Country, Station> = { SBB: ZURICH, 'ÖBB': WIEN, 'ČD': PRAHA };
 
-/** Additional tracks of the city stations, as distances towards the platform side. */
-const HALL_TRACKS = [-20.4, -15.6, -6, 9.8, 14.6];
-/** In Zürich the yard track takes the place of the track next to the main track. */
-export const hallTracks = (st: Station) => HALL_TRACKS.filter((offset) => st !== ZURICH || offset !== -6);
-/** Where the additional tracks have joined the main track, measured from the middle of the station. */
+/** Where the additional tracks of a city station have joined the others, measured from its middle. */
 export const HALL_REACH = 215;
+/** The traffic tracks spread out earlier at a terminal, because a yard follows. */
+const TERMINAL_REACH = [175, 320];
 
-export function hallFrame(st: Station, offset: number, s: number): Frame {
-  return shifted(mainFrame, s, (u) => {
-    const end = (st === ZURICH && u < st.s) || (st === WIEN && u > st.s);
-    return offset * st.side * (end ? 1 : 1 - smooth(Math.abs(u - st.s), 92, HALL_REACH));
+const laneTarget = (st: Station, dir: Dir) => (st.terminal ? (st.side > 0 ? -15.6 : -14.6) : dir > 0 ? -6 : -15.6);
+/** Sideways position of the track for the traffic in one direction. */
+export function laneLat(line: Line, dir: Dir, s: number) {
+  for (const st of STATIONS) {
+    if (st.village || st.line !== line) continue;
+    const d = Math.abs(s - st.s);
+    const [a, b] = st.terminal ? TERMINAL_REACH : [92, HALL_REACH];
+    if (d < b) return THREE.MathUtils.lerp(laneTarget(st, dir), LANE[dir], smooth(d, a, b));
+  }
+  return LANE[dir];
+}
+export const laneFrame = (line: Line, dir: Dir, s: number) => shifted(line.frame, s, (u) => laneLat(line, dir, u));
+
+/** Additional tracks inside a city station. In Zürich the yard track takes the place of one of them. */
+export function hallTracks(st: Station) {
+  if (st === WIEN) return [20.4, 15.6, 6, -9.8];
+  return st.terminal === 1 ? [-20.4, -6, 9.8, 14.6] : [-20.4, 9.8, 14.6];
+}
+export function hallFrame(st: Station, lat: number, s: number): Frame {
+  return shifted(st.line.frame, s, (u) => {
+    const base = lat < -20 ? laneLat(st.line, -1, u) : 0;
+    const end = st.terminal && (u - st.s) * st.terminal > 0;
+    return end ? lat : THREE.MathUtils.lerp(lat, base, smooth(Math.abs(u - st.s), 92, HALL_REACH));
   });
 }
 
-/** Level crossings */
-export const CROSSINGS = [
-  1450, BUCHS.s - 420, BUCHS.s + 190, ST_ANTON.s - 200, ST_ANTON.s + 700, INNSBRUCK.s + 950, SALZBURG.s - 850,
-  SALZBURG.s + 800, MELK.s - 190, MELK.s + 420, WIEN.s - 2350,
+// ---- Things along the lines
+
+export interface Crossing { line: Line; s: number }
+const beside = (name: string, ...offsets: number[]): Crossing[] => offsets.map((o) => ({ line: named(name).line, s: named(name).s + o }));
+export const CROSSINGS: Crossing[] = [
+  ...beside('Buchs', -420, 190), ...beside('St. Anton', -200, 700), ...beside('Innsbruck', 950), ...beside('Salzburg', -850),
+  ...beside('Melk', -190, 420), ...beside('Wien', -2700), ...beside('Bern', 1000), ...beside('Montreux', -210, 260),
+  ...beside('Luzern', -900), ...beside('Göschenen', -230), ...beside('St. Moritz', -230, 420), ...beside('Č.', -650, 800),
+  ...beside('Tábor', -200, 330), ...beside('Kutná', -210, 300), ...beside('Břeclav', -240, 200),
+  ...beside('Bischofshofen', -220, 240), ...beside('Graz', -900), ...beside('Semmering', 210),
 ];
 
-export const TUNNELS: [number, number][] = [
-  [at(-5750) - 120, at(-5450) + 60],
-  [at(-1050) - 90, at(-1050) + 90],
-  [at(3750) - 80, at(3750) + 80],
+const span = (line: Line, a: [number, number], b: [number, number], before = 0, after = 0): [number, number] =>
+  [line.at(...a) - before, line.at(...b) + after];
+MAIN.tunnels = [
+  span(MAIN, [-5750, -360], [-5450, -370], 120, 60), span(MAIN, [-1050, 50], [-1050, 50], 90, 90), span(MAIN, [3750, 220], [3750, 220], 60, 60),
 ];
-/** Metres inside the closest tunnel, negative outside. */
-export const tunnelDepth = (s: number) =>
-  Math.max(...TUNNELS.map(([a, b]) => (b - a) / 2 - Math.abs(s - (a + b) / 2)));
+WEST.tunnels = [span(WEST, [-12250, -750], [-12250, -750], 110, 110)];
+SOUTH.tunnels = [span(SOUTH, [-8100, 5030], [-7480, 5520]), span(SOUTH, [-5200, 5100], [-5200, 5100], 100, 100)];
+ALPS.tunnels = [span(ALPS, [3280, 3610], [3950, 4160])];
 
 export const WATERS = [
   { x: -8150, z: -150, rx: 230, rz: 420, level: -4, depth: 14 },
   { x: -1500, z: -30, rx: 105, rz: 900, level: -26, depth: 5 },
   { x: 1150, z: 770, rx: 420, rz: 270, level: -1, depth: 14 },
   { x: 7700, z: 100, rx: 115, rz: 1500, level: -4, depth: 12 },
+  { x: -16500, z: 2790, rx: 800, rz: 340, level: 0, depth: 14 },
+  { x: -8900, z: 2690, rx: 330, rz: 420, level: -2, depth: 14 },
+  { x: -6600, z: 6400, rx: 820, rz: 320, level: 2, depth: 14 },
+  { x: -4400, z: 3780, rx: 200, rz: 280, level: 18, depth: 12 },
+  { x: 4060, z: -5600, rx: 95, rz: 950, level: -5, depth: 9 },
+  { x: 5560, z: 4120, rx: 80, rz: 700, level: 0, depth: 9 },
 ];
 /** 1 in the middle of a lake or river, 0 on land. */
-export const waterAmount = (w: (typeof WATERS)[number], x: number, z: number) =>
-  1 - smooth(Math.hypot((x - w.x) / w.rx, (z - w.z) / w.rz), 0.75, 1.1);
+export function waterAmount(w: (typeof WATERS)[number], x: number, z: number) {
+  const dx = (x - w.x) / w.rx;
+  const dz = (z - w.z) / w.rz;
+  if (dx > 1.1 || dx < -1.1 || dz > 1.1 || dz < -1.1) return 0;
+  return 1 - smooth(Math.hypot(dx, dz), 0.75, 1.1);
+}
+for (const line of LINES) {
+  const { bridges, step } = line;
+  line.samples.forEach((p, i) => {
+    if (!WATERS.some((w) => waterAmount(w, p.x, p.z) > 0.02)) return;
+    const last = bridges[bridges.length - 1];
+    if (last && i * step - last[1] < step * 1.5) last[1] = i * step;
+    else bridges.push([i * step, i * step]);
+  });
+}
 
-export const BRIDGES: [number, number][] = [];
-samples.forEach((p, i) => {
-  if (!WATERS.some((w) => waterAmount(w, p.x, p.z) > 0.02)) return;
-  const last = BRIDGES[BRIDGES.length - 1];
-  if (last && i * STEP - last[1] < STEP * 1.5) last[1] = i * STEP;
-  else BRIDGES.push([i * STEP, i * STEP]);
-});
+// ---- Height of the land far from the tracks: a smooth mix of the heights of all lines
+
+export const BOUNDS = { x0: -18600, x1: 11300, z0: -7600, z1: 7700 };
+const GRID = 128;
+const columns = Math.ceil((BOUNDS.x1 - BOUNDS.x0) / GRID) + 40;
+const rows = Math.ceil((BOUNDS.z1 - BOUNDS.z0) / GRID) + 40;
+const land = new Float32Array(columns * rows);
+{
+  const heights = coarse.filter((_, i) => i % 5 === 0);
+  for (let k = 0; k < rows; k++) {
+    for (let i = 0; i < columns; i++) {
+      const x = BOUNDS.x0 + (i - 20) * GRID;
+      const z = BOUNDS.z0 + (k - 20) * GRID;
+      let sum = 0;
+      let weights = 0;
+      for (const c of heights) {
+        const w = 1 / ((c.x - x) ** 2 + (c.z - z) ** 2 + 900) ** 2;
+        sum += c.y * w;
+        weights += w;
+      }
+      land[k * columns + i] = sum / weights;
+    }
+  }
+}
+export function landHeight(x: number, z: number) {
+  const fx = THREE.MathUtils.clamp((x - BOUNDS.x0) / GRID + 20, 0, columns - 1.01);
+  const fz = THREE.MathUtils.clamp((z - BOUNDS.z0) / GRID + 20, 0, rows - 1.01);
+  const i = Math.floor(fx);
+  const k = Math.floor(fz);
+  const [u, v] = [fx - i, fz - k];
+  const a = k * columns + i;
+  return (land[a] * (1 - u) + land[a + 1] * u) * (1 - v) + (land[a + columns] * (1 - u) + land[a + columns + 1] * u) * v;
+}

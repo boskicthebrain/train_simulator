@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { buildVehicle } from './engines';
 import { type CabInside, type CarInside, buildCab, buildCarInside } from './inside';
-import type { Model } from './parts';
+import { buildMap } from './map';
+import { type Model, dispose } from './parts';
 import { buildPerson } from './people';
+import { Route, walk } from './route';
 import { Sim, type Vehicle } from './sim';
 import { PLATFORM_Y } from './shapes';
-import { CROSSINGS, type Facing, type Frame, LENGTH, STATIONS, YARDS, hallFrame, mainFrame, tunnelDepth, yardFrame } from './track';
+import { type Country, type Dir, type Facing, type Frame, type Line, MAIN, STATIONS, WIEN, YARDS, hallFrame, yardFrame } from './track';
+import { bakedVehicle, buildTraffic } from './traffic';
 import { type Kind, TRAINS, type Train, isUnit, pitchOf, seatsOf } from './trains';
 import { buildSky, buildWorld, clearView } from './world';
 
@@ -64,7 +67,10 @@ function viewOf(v: Vehicle, last = false) {
   let view = views.get(v.id);
   const cabEnd = last && isUnit(sim.train);
   if (!view || view.train !== sim.train || view.last !== cabEnd) {
-    if (view) scene.remove(view.model.group);
+    if (view) {
+      scene.remove(view.model.group);
+      dispose(view.model.group);
+    }
     view = { model: buildVehicle(sim.train, v.kind, cabEnd), train: sim.train, last: cabEnd };
     views.set(v.id, view);
     scene.add(view.model.group);
@@ -72,13 +78,13 @@ function viewOf(v: Vehicle, last = false) {
   return view;
 }
 
-function placeVehicle(m: Model, centre: number, frame: (u: number) => Frame) {
+function placeVehicle(m: Pick<Model, 'group' | 'bogieOffset'> & Partial<Model>, centre: number, frame: (u: number) => Frame) {
   const front = frame(centre + m.bogieOffset);
   const back = frame(centre - m.bogieOffset);
   m.group.position.copy(front.pos).add(back.pos).multiplyScalar(0.5);
   m.group.lookAt(front.pos.clone().sub(back.pos).add(m.group.position));
   const heading = Math.atan2(front.pos.x - back.pos.x, front.pos.z - back.pos.z);
-  m.bogies.forEach((bogie, i) => {
+  m.bogies?.forEach((bogie, i) => {
     const f = i ? back : front;
     bogie.rotation.y = Math.atan2(f.tan.x, f.tan.z) - heading;
   });
@@ -86,8 +92,12 @@ function placeVehicle(m: Model, centre: number, frame: (u: number) => Frame) {
 
 /** Which side the platform is on in driving direction: 1 is right, -1 is left. */
 const platformSide = () => {
-  const at = sim.station;
-  return ((at >= 0 ? STATIONS[at] : sim.next)?.side ?? 1) * sim.facing;
+  const { station, next } = sim;
+  const i = station >= 0 ? station : next?.station;
+  if (i === undefined) return 1;
+  const stops = sim.route.stops.filter((stop) => stop.station === i);
+  const at = stops.reduce((a, b) => (Math.abs(b.u - sim.head) < Math.abs(a.u - sim.head) ? b : a));
+  return STATIONS[i].side * sim.route.locate(at.u).dir;
 };
 let doorSide = 1;
 
@@ -102,8 +112,10 @@ function syncTrain() {
     model.spin?.(sim.travelled);
   });
   for (const facing of [1, -1] as Facing[]) {
+    const far = yardFrame(facing, 0, 0).pos.distanceTo(camera.position) > 3200;
     sim.yards[facing].forEach((cars, track) => {
       for (const { v, d } of cars) {
+        if (far && views.get(v.id)?.train === sim.train) continue;
         placeVehicle(viewOf(v).model, -d - pitchOf(sim.train, v.kind) / 2, (u) => yardFrame(facing, track, -u));
       }
     });
@@ -112,26 +124,29 @@ function syncTrain() {
 
 /** Trains of the home country that wait on the other tracks of the big stations. */
 const guests = STATIONS.filter((st) => !st.village).flatMap((st, n) => {
-  const own = TRAINS.filter((t) => t.operator === st.country && !t.freight);
-  return [14.6, -15.6].map((offset, i) => {
+  const own = TRAINS.filter((t) => t.operator === st.country && !t.freight && !t.old);
+  return (st === WIEN ? [15.6, 20.4] : [14.6, -20.4]).map((offset, i) => {
     const train = own[(n * 2 + i) % own.length];
     const group = new THREE.Group();
     let s = st.s + 34;
-    (['loco', 'coach', 'coach'] as Kind[]).forEach((kind, k) => {
+    (['loco', ...train.cars.slice(0, 2)] as Kind[]).forEach((kind, k, all) => {
       const pitch = pitchOf(train, kind);
-      const model = buildVehicle(train, kind, k === 2 && isUnit(train));
+      const model = bakedVehicle(train, kind, k === all.length - 1 && isUnit(train));
       placeVehicle(model, s - pitch / 2, (u) => hallFrame(st, offset, u));
       s -= pitch;
       group.add(model.group);
     });
     scene.add(group);
-    return { s: st.s, group };
+    return { pos: st.line.frame(st.s).pos, group };
   });
 });
+const traffic = buildTraffic(scene);
 
+const crowds = STATIONS.map((st) => st.line.frame(st.s).pos);
 function syncPeople(time: number) {
   const seen = new Set<number>();
   for (const p of sim.people) {
+    if (crowds[p.station].distanceTo(camera.position) > 1500) continue;
     seen.add(p.id);
     let view = people.get(p.id);
     if (!view) {
@@ -139,7 +154,7 @@ function syncPeople(time: number) {
       people.set(p.id, view);
       scene.add(view.group);
     }
-    const f = mainFrame(p.s);
+    const f = STATIONS[p.station].line.frame(p.s);
     const { group, legs } = view;
     const before = group.position.clone();
     const { side } = STATIONS[p.station];
@@ -173,10 +188,11 @@ let nextPuff = 0;
 let puffTimer = 0;
 
 function syncSmoke(dt: number) {
-  const { model } = viewOf(sim.vehicles[0]);
+  const { model } = viewOf(sim.vehicles[0], sim.vehicles.length === 1);
+  const { diesel } = sim.train;
   puffTimer -= dt;
   if (model.chimney && puffTimer <= 0) {
-    puffTimer = Math.max(0.016, 0.2 - sim.speed * 0.004);
+    puffTimer = diesel ? 0.12 : Math.max(0.016, 0.2 - sim.speed * 0.004);
     const puff = puffs[nextPuff++ % puffs.length];
     puff.age = 0;
     puff.mesh.position.copy(model.group.localToWorld(model.chimney.clone()));
@@ -185,8 +201,9 @@ function syncSmoke(dt: number) {
     p.age += dt;
     p.mesh.visible = p.age < 1.8;
     p.mesh.position.y += dt * 3.5;
-    p.mesh.scale.setScalar(1 + p.age * 2.6);
-    p.mesh.material.opacity = Math.max(0, 0.8 * (1 - p.age / 1.8));
+    p.mesh.scale.setScalar((1 + p.age * 2.6) * (diesel ? 0.35 : 1));
+    p.mesh.material.color.set(diesel ? '#6b6f73' : '#c9cdd1');
+    p.mesh.material.opacity = Math.max(0, (diesel ? 0.4 : 0.8) * (1 - p.age / 1.8));
   }
 }
 
@@ -220,24 +237,30 @@ function insideCamera(v: View, eye: THREE.Vector3, pitch: number) {
   snap = true;
 }
 
+const depthAt = (u: number) => {
+  const { line, s } = sim.route.locate(u);
+  return line.tunnelDepth(s);
+};
+
 function moveCamera(dt: number) {
   const back = sim.dir === -1;
   const u = back ? sim.tail : sim.head;
   const f = sim.frame(u);
   const forward = f.tan.clone().multiplyScalar(sim.dir);
   let mode: (typeof VIEWS)[number] | 'front' = VIEWS[view];
-  const carIndex = sim.vehicles.findIndex((v) => v.kind === 'coach' || v.kind === 'bistro');
+  const coach = sim.vehicles.findIndex((v) => v.kind === 'coach' || v.kind === 'bistro');
+  const carIndex = coach < 0 && seatsOf(sim.train, 'loco') ? 0 : coach;
   if (mode === 'car' && carIndex < 0) mode = 'outside';
   if (mode === 'locomotive' && back) mode = 'front';
   // The hill would hide the train from outside, so tunnels are shown from the front of the train.
-  if ((mode === 'outside' || mode === 'sky') && (tunnelDepth(sim.lineS(u)) > -14 || tunnelDepth(sim.lineS(u - sim.dir * 45)) > -10)) mode = 'front';
+  if ((mode === 'outside' || mode === 'sky') && (depthAt(u) > -14 || depthAt(u - sim.dir * 45) > -10)) mode = 'front';
 
   const fov = (mode === 'locomotive' || mode === 'car' ? 68 : 55) + Math.min(sim.speed / 222, 1) * 26;
   camera.fov += (fov - camera.fov) * Math.min(1, dt * 4);
   camera.updateProjectionMatrix();
 
   if (mode === 'locomotive') {
-    const v = viewOf(sim.vehicles[0]);
+    const v = viewOf(sim.vehicles[0], sim.vehicles.length === 1);
     if (!v.cab) {
       v.cab = buildCab(sim.train, v.model.cab!);
       v.model.group.add(v.cab.group);
@@ -321,6 +344,9 @@ const actions: Record<string, () => void> = {
     snap = true;
     say(VIEW_NAMES[VIEWS[view]]);
   },
+  arrowleft: () => sim.setSwitch(sim.switchAhead?.joint.side === -1),
+  arrowright: () => sim.setSwitch(sim.switchAhead?.joint.side === 1),
+  m: () => openMap(true),
   t: () => {
     if (sim.speed > 0 || sim.door > 0) return say('Stop and close the doors to change the train');
     openMenu(true);
@@ -331,8 +357,9 @@ const faster = () => held.has('arrowup') || held.has('w');
 const slower = () => held.has('arrowdown') || held.has('s');
 
 window.addEventListener('keydown', (e) => {
-  if (!playing || e.metaKey || e.ctrlKey) return;
   const key = e.key.toLowerCase();
+  if (mapOpen && (key === 'm' || key === 'escape')) return openMap(false);
+  if (!playing || e.metaKey || e.ctrlKey) return;
   held.add(key);
   if (key in actions || key.startsWith('arrow')) e.preventDefault();
   if (!e.repeat) actions[key]?.();
@@ -361,6 +388,27 @@ function openMenu(open: boolean) {
   $('hud').hidden = open;
 }
 
+let mapOpen = false;
+/** The player's train waits while the map is open. */
+function openMap(open: boolean) {
+  mapOpen = open;
+  playing = !open;
+  held.clear();
+  $('map').hidden = !open;
+  if (!open) return;
+  // On a phone only a part of the map fits on the screen.
+  syncMap();
+  document.querySelector('#network .me')!.scrollIntoView({ block: 'center', inline: 'center' });
+}
+const drawMap = buildMap($('network'), (station) => {
+  if (sim.driveTo(station)) {
+    snap = true;
+    openMap(false);
+  } else $('mapText').textContent = toast;
+});
+const syncMap = () => drawMap(sim.route, sim.head, sim.target, traffic.runners, (i) => sim.stopsAt(STATIONS[i]));
+$('closeMap').addEventListener('click', () => openMap(false));
+
 /** Takes a picture of a train for the menu. */
 function portrait(t: Train) {
   const studio = new THREE.Scene();
@@ -369,35 +417,51 @@ function portrait(t: Train) {
   const light = new THREE.DirectionalLight('#fff4e0', 3);
   light.position.set(-20, 25, 25);
   const floor = new THREE.Mesh(new THREE.CircleGeometry(200, 32).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#8d9a78' }));
-  const engine = buildVehicle(t, 'loco', false).group;
-  const car = buildVehicle(t, t.cars[0], false).group;
-  car.position.z = -(pitchOf(t, 'loco') + pitchOf(t, t.cars[0])) / 2;
-  studio.add(light, floor, engine, car);
+  const [next] = t.cars;
+  const engine = buildVehicle(t, 'loco', !next && isUnit(t)).group;
+  studio.add(light, floor, engine);
+  if (next) {
+    const car = buildVehicle(t, next, false).group;
+    car.position.z = -(pitchOf(t, 'loco') + pitchOf(t, next)) / 2;
+    studio.add(car);
+  }
   const lens = new THREE.PerspectiveCamera(17, 16 / 9, 1, 500);
   lens.position.set(-17, 6.5, pitchOf(t, 'loco') / 2 + 19);
   lens.lookAt(0, 2, 1.5);
   renderer.render(studio, lens);
-  return canvas.toDataURL('image/jpeg', 0.9);
+  const picture = canvas.toDataURL('image/jpeg', 0.88);
+  dispose(studio);
+  return picture;
 }
 
 let started = false;
 function buildMenu() {
   renderer.setPixelRatio(1);
-  renderer.setSize(640, 360, false);
-  for (const t of TRAINS) {
+  renderer.setSize(480, 270, false);
+  for (const country of ['SBB', 'ÖBB', 'ČD'] as Country[]) {
+    const title = document.createElement('h2');
+    title.textContent = { SBB: 'SBB: Switzerland', ÖBB: 'ÖBB: Austria', ČD: 'ČD: Czechia' }[country];
+    $('cards').append(title);
+    for (const t of TRAINS.filter((one) => one.operator === country)) addCard(t);
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+}
+function addCard(t: Train) {
     const card = document.createElement('button');
     card.className = 'card';
-    card.innerHTML = `<img alt="" src="${portrait(t)}"><b>${t.name}</b><small>${t.operator}, up to ${t.max} km/h</small>`;
+    card.innerHTML = `<img alt="" src="${portrait(t)}"><b>${t.name}</b><small>${t.type.startsWith(t.name) ? '' : `${t.type}, `}${t.freight ? 'freight, ' : ''}up to ${t.max} km/h</small>`;
     card.addEventListener('click', () => {
+      const first = !started;
       if (started) sim.setTrain(t);
       else sim.start(t);
       started = true;
       card.blur();
       openMenu(false);
+      if (!first) return;
+      $('mapText').textContent = 'Where do you want to go? Choose a station';
+      openMap(true);
     });
-    $('cards').append(card);
-  }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  $('cards').append(card);
 }
 buildMenu();
 
@@ -416,9 +480,14 @@ function hint() {
     if (!sim.doorsOpen && waiting && sim.onboard.length < sim.seats) return 'Travellers are waiting. Open the doors (D)';
     if (sim.doorsOpen && sim.boarding) return 'Travellers are getting on and off';
     if (sim.doorsOpen) return 'Ready! Close the doors (D)';
-    if (!STATIONS.some((st) => (st.s - STATIONS[sim.station].s) * sim.facing > 0)) return 'End of the line. Press E to drive back';
+    if (sim.station === sim.target) {
+      return sim.after >= 0
+        ? `Press E to turn around and drive to ${STATIONS[sim.after].name}`
+        : `You are in ${STATIONS[sim.station].name}! Press M and choose the next station`;
+    }
+    if (!sim.route.stops.some(({ station, u }) => station !== sim.station && u > sim.head)) return 'End of the line. Press M and choose where to go, or E to drive back';
   }
-  const past = sim.tail - sim.yard.junction;
+  const past = sim.yard ? sim.tail - sim.yard.u : Infinity;
   if (!sim.inYard && past > -90 && past < 90 && sim.speed < 15) {
     if (past < 3) return sim.dir === 1 ? `Yard: drive ${(5 - past).toFixed(0)} m further, then stop` : '';
     return sim.dir === 1 ? 'Stop, change direction (R) and back into the yard' : `Back up into track ${sim.track + 1}`;
@@ -442,8 +511,9 @@ const trackButtons = YARDS[-1].tracks.map((_, i) => {
 let shownTracks = '';
 
 function syncYardPanel() {
-  const tracks = sim.yards[sim.facing];
-  const near = tracks.length > 1 && sim.tail < sim.yard.junction + 250;
+  const { yard } = sim;
+  const tracks = yard ? sim.yards[yard.facing] : [];
+  const near = yard && tracks.length > 1 && sim.tail < yard.u + 250;
   $('yard').hidden = !near;
   if (!near) return;
   const text = tracks.map((cars) => {
@@ -459,9 +529,43 @@ function syncYardPanel() {
   });
 }
 
+/** Names of the first big stations on both ways after a switch. */
+function switchNames(next: NonNullable<Sim['switchAhead']>) {
+  const { joint } = next;
+  const names = (stops: Route['stops']) => stops.map(({ station }) => STATIONS[station]).filter((st) => !st.village).slice(0, 2).map((st) => st.name.replace(/ (HB|Hbf|SBB|hl\.n\.)$/, '')).join(', ');
+  const cities = (line: Line, s: number, dir: Dir) => names(new Route(walk(line, s, dir, () => false)).stops);
+  // The way that is set also shows what comes after the following switches.
+  const chosen = names(sim.route.stops.filter(({ u }) => u > next.u));
+  const { branch, end } = joint;
+  return {
+    branch: next.taken ? chosen : end === 'start' ? cities(branch, 0, 1) : cities(branch, branch.length, -1),
+    straight: next.taken ? cities(MAIN, joint.s, joint.dir) : chosen,
+  };
+}
+let shownSwitch = '';
+
+function syncSwitchPanel() {
+  const next = sim.switchAhead;
+  const near = next && next.distance < 5000 && !sim.inYard;
+  $('switch').hidden = !near;
+  if (!near) return;
+  $('switchDistance').textContent = next.distance > 995 ? `${(next.distance / 1000).toFixed(1)} km` : `${Math.round(next.distance / 10) * 10} m`;
+  const state = `${next.joint.branch.id}${next.joint.end}${next.taken}${sim.target}`;
+  if (state === shownSwitch) return;
+  shownSwitch = state;
+  const names = switchNames(next);
+  for (const [id, side] of [['switchLeft', -1], ['switchRight', 1]] as const) {
+    const turnsOff = side === next.joint.side;
+    $(id).querySelector('span')!.textContent = turnsOff ? names.branch : names.straight;
+    $(id).classList.toggle('chosen', turnsOff === next.taken);
+  }
+}
+
 function syncHud() {
+  syncSwitchPanel();
+  $('goal').textContent = sim.target >= 0 ? `To ${STATIONS[sim.after >= 0 ? sim.after : sim.target].name}` : '';
   const next = sim.next;
-  const place = sim.inYard ? sim.yard.name : STATIONS[sim.station]?.name;
+  const place = sim.inYard ? sim.yard?.name : STATIONS[sim.station]?.name;
   const far = !next ? '' : next.distance > 995 ? `${(next.distance / 1000).toFixed(1)} km` : `${Math.round(next.distance / 10) * 10} m`;
   $('nextLabel').textContent = place ? 'You are in' : 'Next stop';
   $('nextName').textContent = place ?? next?.name ?? 'End of the line';
@@ -487,25 +591,30 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+const seen = new THREE.Vector3(Infinity, 0, 0);
 function step(dt: number, time: number) {
   if (playing) sim.update(dt, faster(), slower());
   toastTime -= dt;
   syncTrain();
   syncPeople(time);
   syncSmoke(dt);
-  world.turnWheel(time);
-  world.setSwitches(sim.facing === -1 ? sim.track : -1);
+  traffic.update(playing || mapOpen || !started ? dt : 0, sim, camera.position);
+  world.setSwitches(sim.yard?.facing === -1 ? sim.track : -1);
   const rear = sim.dir === 1 ? sim.tail : sim.head;
   const reach = sim.speed ? 50 + sim.speed * 7 : 0;
-  const [a, b] = [sim.lineS(rear - sim.dir * 8), sim.lineS((sim.dir === 1 ? sim.head : sim.tail) + sim.dir * reach)];
-  world.updateCrossings(dt, time, Math.min(a, b), Math.max(a, b));
-  for (const g of guests) g.group.visible = Math.abs(g.s - sim.lineS(sim.head)) < 1800;
+  const [a, b] = [rear - sim.dir * 8, (sim.dir === 1 ? sim.head : sim.tail) + sim.dir * reach];
+  for (const g of guests) g.group.visible = g.pos.distanceTo(camera.position) < 1800;
   moveCamera(dt);
+  // After a jump to another place the land is built at once.
+  const jumped = camera.position.distanceTo(seen) > 700;
+  seen.copy(camera.position);
+  world.update(dt, time, camera.position, [...sim.route.occupied(Math.min(a, b), Math.max(a, b)), ...traffic.busy()], jumped ? 600 : 3);
+  if (mapOpen) syncMap();
   const centre = sim.frame(sim.dir === 1 ? sim.head - 40 : sim.tail + 40).pos;
   sun.target.position.copy(centre);
   sun.position.copy(centre).add(new THREE.Vector3(120, 190, 150));
   sky.position.copy(camera.position).setY(0);
-  if (playing) syncHud();
+  if (playing || mapOpen) syncHud();
 }
 
 let previous = 0;
@@ -516,4 +625,4 @@ renderer.setAnimationLoop((ms) => {
   renderer.render(scene, camera);
 });
 
-if (import.meta.env.DEV) Object.assign(window, { game: { sim, step, held, orbit, look, camera, scene, renderer, LENGTH, STATIONS, TRAINS, CROSSINGS } });
+if (import.meta.env.DEV) Object.assign(window, { game: { sim, step, held, orbit, look, camera, scene, renderer, STATIONS, TRAINS, traffic } });

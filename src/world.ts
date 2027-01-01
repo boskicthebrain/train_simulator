@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildCrossings, carParts } from './crossings';
+import { type Busy, buildCrossings, carParts } from './crossings';
 import {
-  METAL, STONE, facingTrack, gable, instances, mat, matrix, part, scatter, sweep, trackMatrix,
+  GAP, METAL, STONE, facingTrack, gable, instances, mat, matrix, part, scatter, sweep, trackMatrix,
 } from './shapes';
 import { buildStations, buildYard } from './stations';
 import {
-  BRIDGES, BUCHS, CROSSINGS, HALL_REACH, INNSBRUCK, LENGTH, MELK, PLATFORM_HALF, SALZBURG, STATIONS, ST_ANTON, TUNNELS, WATERS, WIEN,
-  YARDS, ZURICH, type Facing, type Frame, hallFrame, hallTracks, ladderAt, mainFrame, nearest, smooth, tunnelDepth, waterAmount, yardFrame,
+  BASEL, BERN, BOUNDS, BRNO, BUCHS, BUDEJOVICE, CROSSINGS, type Dir, type Facing, type Frame, GENEVE, GRAZ, HALL_REACH, INNSBRUCK, LENGTH,
+  LINES, LUGANO, LUZERN, type Line, MAIN, MELK, PLATFORM_HALF, PRAHA, SALZBURG, STATIONS, ST_ANTON, type Station, VILLACH, WATERS, WIEN,
+  YARDS, ZURICH, hallFrame, hallTracks, ladderAt, laneFrame, landHeight, nearest, onOtherTracks, smooth, waterAmount, yardFrame,
 } from './track';
 
 let seed = 7;
@@ -16,10 +17,8 @@ const random = () => {
   return seed / 2147483647;
 };
 
-function hash(x: number, y: number) {
-  const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
-  return v - Math.floor(v);
-}
+const TABLE = Float32Array.from({ length: 65536 }, () => random());
+const hash = (x: number, y: number) => TABLE[((x & 255) << 8) | (y & 255)];
 function noise(x: number, y: number) {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
@@ -33,70 +32,110 @@ function fbm(x: number, y: number) {
   return noise(x, y) * 0.55 + noise(x * 2.1, y * 2.1) * 0.28 + noise(x * 4.3, y * 4.3) * 0.17;
 }
 
-/** Cities along the line: where they are and how they look. */
-const CITIES = [
-  { from: -170, to: 1000, towers: 0.1, walls: ['#efe6d2', '#e2d3b4', '#d9dfe2', '#f3efe6'] },
-  { from: INNSBRUCK.s - 560, to: INNSBRUCK.s + 560, towers: 0, walls: ['#f2c879', '#e79a86', '#a9cbb0', '#f3e3b8', '#a8c4de'] },
-  { from: SALZBURG.s - 560, to: SALZBURG.s + 560, towers: 0, walls: ['#f6efdd', '#f0d9a8', '#e8c3b0', '#dfe6d6'] },
-  { from: LENGTH - 1350, to: LENGTH + 170, towers: 0.09, walls: ['#f1e8d6', '#ead9b0', '#e6e2da', '#dccfbd'] },
+/** Cities along the lines: where they are and how they look. */
+interface City { line: Line; from: number; to: number; towers: number; walls: string[] }
+const around = (st: Station, reach: number, towers: number, walls: string[]): City => ({ line: st.line, from: st.s - reach, to: st.s + reach, towers, walls });
+const CITIES: City[] = [
+  { line: MAIN, from: -170, to: 1000, towers: 0.1, walls: ['#efe6d2', '#e2d3b4', '#d9dfe2', '#f3efe6'] },
+  around(INNSBRUCK, 560, 0, ['#f2c879', '#e79a86', '#a9cbb0', '#f3e3b8', '#a8c4de']),
+  around(SALZBURG, 560, 0, ['#f6efdd', '#f0d9a8', '#e8c3b0', '#dfe6d6']),
+  { line: MAIN, from: LENGTH - 1350, to: LENGTH + 170, towers: 0.09, walls: ['#f1e8d6', '#ead9b0', '#e6e2da', '#dccfbd'] },
+  around(BASEL, 560, 0.08, ['#e8ddd0', '#d9b8a4', '#f1ece2', '#c9d3d8']),
+  around(BERN, 540, 0, ['#c9c6ae', '#d5cfb6', '#bfc2ae', '#ddd8c4']),
+  { line: GENEVE.line, from: GENEVE.s - 560, to: GENEVE.s + 280, towers: 0.05, walls: ['#ece7dc', '#dcd5c5', '#e5dfd6', '#cfd6da'] },
+  around(LUZERN, 520, 0, ['#f0e4cc', '#e5c9a8', '#f4efe4', '#d8c0b0']),
+  around(LUGANO, 520, 0, ['#f0b98a', '#f3d28f', '#e9a08b', '#f5e6c8']),
+  around(BUDEJOVICE, 480, 0, ['#f4e0a8', '#e9b9a0', '#c5dcc4', '#d4e0ec', '#f3eee0']),
+  around(PRAHA, 640, 0, ['#f1d9a4', '#e8c0a0', '#f3ead2', '#d9c8a8', '#e4a98c']),
+  around(BRNO, 540, 0.08, ['#efe4cb', '#dfcfb4', '#e9d3b8', '#d3d9dc']),
+  around(VILLACH, 480, 0, ['#f5e3b4', '#ecc9a4', '#f3efe2', '#cfdcc6']),
+  around(GRAZ, 540, 0, ['#f3d9a8', '#eac0a2', '#f0e7d0', '#d8e0d0']),
 ];
 /** The Wien yard lies on the right side of the line, seen from Zürich. */
-const inWienYard = (s: number, lat: number) => {
+const inWienYard = (line: Line, s: number, lat: number) => {
   const { junction, length } = YARDS[-1];
-  return lat > 0 && s > LENGTH - junction - 10 && s < LENGTH - junction + length + 15;
+  return line === MAIN && lat > 0 && s > LENGTH - junction - 10 && s < LENGTH - junction + length + 15;
 };
-const cityStation = (s: number, reach: number) => STATIONS.some((st) => !st.village && Math.abs(s - st.s) < reach);
-const cityAmount = (s: number) => Math.max(...CITIES.map((c) => smooth(s, c.from - 120, c.from) * (1 - smooth(s, c.to, c.to + 120))));
+const cityStation = (line: Line, s: number, reach: number, terminal = reach) =>
+  STATIONS.some((st) => !st.village && st.line === line && Math.abs(s - st.s) < (st.terminal ? terminal : reach));
+const cityAmount = (line: Line, s: number) => {
+  let amount = 0;
+  for (const c of CITIES) if (c.line === line) amount = Math.max(amount, smooth(s, c.from - 120, c.from) * (1 - smooth(s, c.to, c.to + 120)));
+  return amount;
+};
 
 /** Hills next to the line that carry a landmark. */
-const place = (s: number, lat: number) => {
-  const f = mainFrame(s);
+const place = (line: Line, s: number, lat: number) => {
+  const f = line.frame(s);
   return { x: f.pos.x + f.right.x * lat, z: f.pos.z + f.right.z * lat };
 };
-const FORTRESS = { ...place(SALZBURG.s + 210, -165), r: 120, h: 48 };
-const SKI_JUMP = { ...place(INNSBRUCK.s + 260, 330), r: 190, h: 75 };
+const FORTRESS = { ...place(MAIN, SALZBURG.s + 210, -165), r: 120, h: 48 };
+const SKI_JUMP = { ...place(MAIN, INNSBRUCK.s + 260, 330), r: 190, h: 75 };
+const CASTLE = { ...place(PRAHA.line, PRAHA.s - 200, -330), r: 190, h: 46 };
+const CLOCK_HILL = { ...place(GRAZ.line, GRAZ.s + 200, -270), r: 150, h: 52 };
+const HILLS = [FORTRESS, SKI_JUMP, CASTLE, CLOCK_HILL];
+/** Middle of the three tracks, and half of the width that a tunnel or bridge needs. */
+const TRACKS_MIDDLE = -4.6;
+
+/** How mountainous the land is: the Alps in the south, flat farmland in the north and east. */
+function mountains(x: number, z: number) {
+  const along = Math.min(0.45 + 0.65 * smooth(x, -9000, -7100), 1) * (1 - 0.86 * smooth(x, 1500, 4300)) * (1 - 0.88 * smooth(-z, 900, 2400));
+  const alps = smooth(z, 900, 2600) * smooth(x, -11500, -9500) * (1 - 0.6 * smooth(x, 5500, 7500));
+  return Math.max(along, alps);
+}
 
 function terrain(x: number, z: number) {
   const n = nearest(x, z);
-  const city = cityAmount(n.s);
-  const alps = Math.min(0.45 + 0.65 * smooth(x, -9000, -7100), 1) * (1 - 0.86 * smooth(x, 1500, 4300));
+  const { line } = n;
+  const city = cityAmount(line, n.s) * (1 - smooth(n.dist, 340, 520));
+  const base = landHeight(x, z);
   const ridge = 1 - Math.abs(fbm(x * 0.0042 + 9, z * 0.0042 + 4) * 2 - 1);
-  let natural = n.y - 4 + fbm(x * 0.009, z * 0.009) * 17;
-  natural += smooth(n.dist, 210 + 170 * city, 800) * (45 + ridge * ridge * 240) * alps;
-  for (const w of WATERS) natural = THREE.MathUtils.lerp(natural, w.level - w.depth, waterAmount(w, x, z));
+  let natural = base - 4 + fbm(x * 0.009, z * 0.009) * 17;
+  natural += smooth(n.dist, 210 + 170 * city, 800) * (45 + ridge * ridge * 240) * mountains(x, z);
+  for (const w of WATERS) {
+    const amount = waterAmount(w, x, z);
+    if (amount > 0) natural = THREE.MathUtils.lerp(natural, w.level - w.depth, amount);
+  }
 
-  const onBridge = Math.max(...BRIDGES.map(([a, b]) => smooth(n.s, a - 6, a + 10) * (1 - smooth(n.s, b - 10, b + 6))));
+  let onBridge = 0;
+  for (const [a, b] of line.bridges) onBridge = Math.max(onBridge, smooth(n.s, a - 6, a + 10) * (1 - smooth(n.s, b - 10, b + 6)));
   const bed = (1 - smooth(n.dist, 36 + 185 * city, 95 + 230 * city)) * (1 - onBridge);
   let y = THREE.MathUtils.lerp(natural, n.y - 0.75, bed);
-  const depth = tunnelDepth(n.s);
-  y += smooth(depth, 0, 48) * 62 * Math.exp(-((n.dist / 75) ** 2)) * (0.8 + 0.4 * noise(x * 0.04, z * 0.04));
-  for (const h of [FORTRESS, SKI_JUMP]) y += h.h * (1 - smooth(Math.hypot(x - h.x, z - h.z), h.r * 0.35, h.r));
+  const depth = line.tunnelDepth(n.s);
+  if (depth > 0) y += smooth(depth, 0, 48) * 62 * Math.exp(-(((n.lat - TRACKS_MIDDLE) / 75) ** 2)) * (0.8 + 0.4 * noise(x * 0.04, z * 0.04));
+  for (const h of HILLS) {
+    const d = Math.hypot(x - h.x, z - h.z);
+    if (d < h.r) y += h.h * (1 - smooth(d, h.r * 0.35, h.r));
+  }
   return { y, n, depth, city };
 }
 const heightAt = (x: number, z: number) => terrain(x, z).y;
 
-/** Keeps a low camera above the ground and, in cities, between the houses along the track. */
+/** Keeps a low camera above the ground and out of the houses along the track. */
 export function clearView(p: THREE.Vector3) {
   const { y, n, city } = terrain(p.x, p.z);
   p.y = Math.max(p.y, y + 2);
-  const limit = inWienYard(n.s, n.lat) ? 38 : 19;
+  const limit = inWienYard(n.line, n.s, n.lat) ? 38 : 19;
   if (city > 0 && Math.abs(n.lat) > limit && n.dist < 230 && p.y < n.y + 30) {
-    const { right } = mainFrame(n.s);
+    const { right } = n.line.frame(n.s);
     p.addScaledVector(right, Math.sign(n.lat) * limit - n.lat);
   }
+  const village = STATIONS.find((st) => st.village && st.line === n.line && Math.abs(n.s - st.s) < 60 && n.lat * st.side > 0);
+  if (!village || p.y > n.y + 20) return;
+  const free = 19 + 60 * smooth(Math.abs(n.s - village.s), 22, 60);
+  if (Math.abs(n.lat) > free) p.addScaledVector(n.line.frame(n.s).right, village.side * free - n.lat);
 }
 
-const MARGIN = 1100;
-const X0 = mainFrame(0).pos.x - MARGIN;
-const X1 = mainFrame(LENGTH).pos.x + MARGIN;
+const X0 = BOUNDS.x0;
+const X1 = BOUNDS.x1;
 
-/** Sideways grid lines: fine next to the track, coarse in the distance. */
-const LATS = (() => {
-  const half: number[] = [];
-  for (let v = 0; v < 1150; v += v < 60 ? 5 : v < 240 ? 12 : 30) half.push(v);
-  return [...half.slice(1).reverse().map((v) => -v), ...half];
-})();
+const TILE = 768;
+const CELLS = 16;
+/** Tiles are split up to this distance from the tracks, by size. */
+const DETAIL: Record<number, number> = { 768: 350, 384: 130, 192: 36 };
+const VIEW = 2550;
 
+/** Land and water. The land is built in tiles while the train drives towards them. */
 function buildTerrain(group: THREE.Group) {
   const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true });
   // Cuts the tunnel openings out of the hillsides.
@@ -108,69 +147,84 @@ function buildTerrain(group: THREE.Group) {
       .replace('#include <common>', '#include <common>\nvarying vec3 vCut;')
       .replace(
         '#include <clipping_planes_fragment>',
-        '#include <clipping_planes_fragment>\nif (vCut.z > -1.0 && abs(vCut.x) < 4.6 && vCut.y > -0.7 && vCut.y < 7.8) discard;',
+        '#include <clipping_planes_fragment>\nif (vCut.z > -1.0 && abs(vCut.x + 4.6) < 9.2 && vCut.y > -0.7 && vCut.y < 8.8) discard;',
       );
   };
   const [grassA, grassB, rock, snow, sand, street] =
     ['#6fa04a', '#8fb85a', '#85817a', '#f6f9fc', '#cdbd8d', '#aaa89f'].map((v) => new THREE.Color(v));
   const crops = ['#d8c25a', '#a9bf52', '#7fa545', '#c9a955', '#8fb85a'].map((v) => new THREE.Color(v));
-  const cell = 6;
-  const chunk = 100;
-  const w = LATS.length;
   const c = new THREE.Color();
-  const total = Math.round((X1 - X0) / cell);
-  for (let start = 0; start < total; start += chunk) {
-    const rows = Math.min(chunk, total - start) + 1;
-    const position = new Float32Array(rows * w * 3);
-    const color = new Float32Array(rows * w * 3);
-    const cut = new Float32Array(rows * w * 3);
-    const city = new Float32Array(rows * w);
-    const dist = new Float32Array(rows * w);
-    const level = new Float32Array(rows * w).fill(-999);
+  const w = CELLS + 3;
+
+  function* build(tx: number, tz: number): Generator<void, void> {
+    const position: number[] = [];
+    const color: number[] = [];
+    const cut: number[] = [];
     const index: number[] = [];
-    for (let r = 0; r < rows; r++) {
-      const x = X0 + (start + r) * cell;
-      const centre = nearest(x, 0);
-      const zc = centreZ(x, centre.s);
+
+    const leaf = (x0: number, z0: number, size: number) => {
+      const cell = size / CELLS;
+      const first = position.length / 3;
+      const height = new Float32Array(w * w);
+      const info: ReturnType<typeof terrain>[] = [];
+      // One row more on each side: it gives the slope and hangs down as a skirt that hides the seams.
       for (let k = 0; k < w; k++) {
-        const i = r * w + k;
-        const z = zc + LATS[k];
-        const t = terrain(x, z);
-        position.set([x, t.y, z], i * 3);
-        cut.set([t.n.lat, t.y - t.n.y, t.depth], i * 3);
-        city[i] = t.city;
-        dist[i] = t.n.dist;
-        for (const v of WATERS) if (waterAmount(v, x, z) > 0) level[i] = v.level;
-        if (r && k) index.push(i - w - 1, i - w, i - 1, i - w, i, i - 1);
+        for (let i = 0; i < w; i++) {
+          const t = terrain(x0 + (i - 1) * cell, z0 + (k - 1) * cell);
+          height[k * w + i] = t.y;
+          info.push(t);
+        }
       }
-    }
-    for (let r = 0; r < rows; r++) {
       for (let k = 0; k < w; k++) {
-        const i = r * w + k;
-        const [x, h, z] = position.subarray(i * 3, i * 3 + 3);
-        const a = (r + 1 < rows ? i + w : i - w) * 3;
-        const b = (k + 1 < w ? i + 1 : i - 1) * 3;
-        const slope = Math.hypot((position[a + 1] - h) / cell, (position[b + 1] - h) / Math.abs(position[b + 2] - z));
-        c.copy(grassA).lerp(grassB, noise(x * 0.03, z * 0.03));
-        const farm = smooth(x, 2900, 3500) * (dist[i] > 24 ? 1 : 0);
-        if (farm > 0) c.lerp(crops[Math.floor(hash(Math.floor(x / 84), Math.floor(z / 66)) * crops.length)], farm * 0.75);
-        c.lerp(street, city[i] * (1 - smooth(dist[i], 205, 235)));
-        c.lerp(rock, Math.max(smooth(slope, 0.75, 1.15), smooth(h, 85, 125)));
-        c.lerp(snow, smooth(h + noise(x * 0.05, z * 0.05) * 40, 135, 160) * (1 - smooth(slope, 1.6, 2.4)));
-        c.lerp(sand, 1 - smooth(h, level[i] + 0.5, level[i] + 2.5));
-        c.offsetHSL(0, 0, (random() - 0.5) * 0.025);
-        color.set([c.r, c.g, c.b], i * 3);
+        for (let i = 0; i < w; i++) {
+          const inner = [THREE.MathUtils.clamp(i, 1, w - 2), THREE.MathUtils.clamp(k, 1, w - 2)];
+          const at = inner[1] * w + inner[0];
+          const x = x0 + (inner[0] - 1) * cell;
+          const z = z0 + (inner[1] - 1) * cell;
+          const t = info[at];
+          const h = t.y;
+          const skirt = inner[0] !== i || inner[1] !== k ? cell * 0.8 : 0;
+          position.push(x, h - skirt, z);
+          cut.push(t.n.lat, h - t.n.y, t.depth);
+          const slope = Math.hypot(height[at + 1] - height[at - 1], height[at + w] - height[at - w]) / (2 * cell);
+          c.copy(grassA).lerp(grassB, noise(x * 0.03, z * 0.03));
+          const farm = t.n.dist > 24 ? 1 - smooth(mountains(x, z), 0.16, 0.35) : 0;
+          if (farm > 0) c.lerp(crops[Math.floor(hash(Math.floor(x / 84), Math.floor(z / 66)) * crops.length)], farm * 0.75);
+          c.lerp(street, t.city * (1 - smooth(t.n.dist, 205, 235)));
+          c.lerp(rock, Math.max(smooth(slope, 0.75, 1.15), smooth(h, 85, 125)));
+          c.lerp(snow, smooth(h + noise(x * 0.05, z * 0.05) * 40, 135, 160) * (1 - smooth(slope, 1.6, 2.4)));
+          for (const v of WATERS) if (waterAmount(v, x, z) > 0) c.lerp(sand, 1 - smooth(h, v.level + 0.5, v.level + 2.5));
+          const shade = 0.975 + hash(x * 0.7, z * 0.7) * 0.05;
+          color.push(c.r * shade, c.g * shade, c.b * shade);
+          if (i && k) {
+            const a = first + k * w + i;
+            index.push(a - w - 1, a - 1, a - w, a - w, a - 1, a);
+          }
+        }
       }
+    };
+    function* split(x0: number, z0: number, size: number): Generator<void, void> {
+      const middle = nearest(x0 + size / 2, z0 + size / 2);
+      if (size > 96 && middle.dist - size * 0.71 < DETAIL[size]) {
+        const half = size / 2;
+        for (const [dx, dz] of [[0, 0], [half, 0], [0, half], [half, half]]) yield* split(x0 + dx, z0 + dz, half);
+        return;
+      }
+      leaf(x0, z0, size);
+      yield;
     }
+    yield* split(tx * TILE, tz * TILE, TILE);
+
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
-    geometry.setAttribute('color', new THREE.BufferAttribute(color, 3));
-    geometry.setAttribute('cut', new THREE.BufferAttribute(cut, 3));
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+    geometry.setAttribute('cut', new THREE.Float32BufferAttribute(cut, 3));
     geometry.setIndex(index);
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, material);
     mesh.receiveShadow = true;
     group.add(mesh);
+    tiles.set(`${tx},${tz}`, mesh);
   }
 
   const water = new THREE.MeshStandardMaterial({ color: '#2f7fa3', roughness: 0.12, metalness: 0.35 });
@@ -180,26 +234,45 @@ function buildTerrain(group: THREE.Group) {
     mesh.receiveShadow = true;
     group.add(mesh);
   }
-}
 
-/** Sideways position of the line at a given x. */
-function centreZ(x: number, guess: number) {
-  let s = guess;
-  for (let i = 0; i < 6; i++) {
-    const f = mainFrame(s);
-    s += (x - f.pos.x) / Math.max(f.tan.x, 0.3);
-  }
-  return mainFrame(s).pos.z;
+  const tiles = new Map<string, THREE.Mesh>();
+  let job: { id: string; steps: Generator<void, void> } | undefined;
+
+  /** Builds missing tiles around the camera for some milliseconds, the closest first. */
+  return (eye: THREE.Vector3, budget: number) => {
+    const until = performance.now() + budget;
+    do {
+      if (!job) {
+        let best = VIEW;
+        let next: [number, number] | undefined;
+        const reach = Math.ceil(VIEW / TILE);
+        const [ex, ez] = [Math.floor(eye.x / TILE), Math.floor(eye.z / TILE)];
+        for (let k = ez - reach; k <= ez + reach; k++) {
+          for (let i = ex - reach; i <= ex + reach; i++) {
+            const dx = Math.max(i * TILE - eye.x, eye.x - (i + 1) * TILE, 0);
+            const dz = Math.max(k * TILE - eye.z, eye.z - (k + 1) * TILE, 0);
+            const d = Math.hypot(dx, dz);
+            if (d < best && !tiles.has(`${i},${k}`)) [best, next] = [d, [i, k]];
+          }
+        }
+        for (const mesh of tiles.values()) mesh.visible = mesh.geometry.boundingSphere ? mesh.geometry.boundingSphere.center.distanceTo(eye) < VIEW + TILE : true;
+        if (!next) return;
+        job = { id: next.join(), steps: build(...next) };
+      }
+      if (job.steps.next().done) job = undefined;
+    } while (performance.now() < until);
+  };
 }
 
 function buildTracks(group: THREE.Group) {
   const ballast = mat('#8d867c', 1);
   const rail = mat('#a5a9ad', 0.3, 0.85);
+  const wire = mat('#3c4147', 0.5, 0.5);
   const ties: THREE.Matrix4[] = [];
   const stops: THREE.Matrix4[] = [];
-  const lines: { frame: (u: number) => Frame; from: number; to: number; stops: number[] }[] = [
-    { frame: mainFrame, from: 0, to: LENGTH, stops: [2, LENGTH - 2] },
-  ];
+  const masts: THREE.Matrix4[] = [];
+  const portals: THREE.Matrix4[] = [];
+  const lines: { frame: (u: number) => Frame; from: number; to: number; stops: number[]; wires?: boolean }[] = [];
   for (const facing of [1, -1] as Facing[]) {
     const { tracks, length } = YARDS[facing];
     tracks.forEach((offset, i) => {
@@ -207,23 +280,44 @@ function buildTracks(group: THREE.Group) {
       lines.push({ frame: (d) => yardFrame(facing, i, d), from: outer ? 0 : ladderAt(offset) - 17, to: length + 3, stops: [length + 1] });
     });
   }
-  const halls = STATIONS.filter((st) => !st.village).flatMap((st) => hallTracks(st).map((offset) => {
-    const from = Math.max(0, st.s - HALL_REACH);
-    const to = Math.min(LENGTH, st.s + HALL_REACH);
-    return {
-      frame: (s: number) => hallFrame(st, offset, s), from, to,
-      stops: st === ZURICH ? [2] : st === WIEN ? [LENGTH - 2] : [],
-    };
-  }));
-  lines.push(...halls);
-  for (const line of lines) {
-    const { frame, from, to } = line;
-    sweep(group, frame, from, to, 3, [[-2.7, -0.75], [-1.75, -0.2], [1.75, -0.2], [2.7, -0.75]], ballast);
-    for (const x of [-0.75, 0.75]) {
-      sweep(group, frame, from, to, 3, [[x - 0.06, -0.18], [x - 0.04, 0], [x + 0.04, 0], [x + 0.06, -0.18]], rail);
+  for (const st of STATIONS) {
+    if (st.village) continue;
+    const { length } = st.line;
+    for (const lat of hallTracks(st)) {
+      lines.push({
+        frame: (s) => hallFrame(st, lat, s), from: Math.max(0, st.s - HALL_REACH), to: Math.min(length, st.s + HALL_REACH), wires: true,
+        stops: st.terminal ? [st.terminal < 0 ? 2 : length - 2] : [],
+      });
     }
+  }
+  for (const line of LINES) {
+    const { length } = line;
+    const buffers = STATIONS.filter((st) => st.line === line && st.terminal).map((st) => (st.terminal! < 0 ? 2 : length - 2));
+    lines.push({ frame: line.frame, from: 0, to: length, stops: buffers, wires: true });
+    for (const dir of [1, -1] as Dir[]) lines.push({ frame: (s) => laneFrame(line, dir, s), from: 0, to: length, stops: dir > 0 ? buffers : [], wires: true });
+
+    const count = Math.round(length / 48);
+    for (let i = 0; i < count; i++) {
+      const s = 6 + (i * (length - 12)) / count;
+      if (line.tunnelDepth(s) > -3) continue;
+      // All tracks of a city station hang on wide portals. The hall itself has no masts.
+      if (cityStation(line, s, HALL_REACH + 25, 330)) {
+        if (!cityStation(line, s, 78)) portals.push(trackMatrix(line.frame(s), 0, 0));
+        continue;
+      }
+      const crossing = CROSSINGS.find((c) => c.line === line && Math.abs(c.s - s) < 7);
+      const f = line.frame(crossing ? crossing.s + 9 : s);
+      const foot = f.pos.clone().addScaledVector(f.right, -12.2);
+      if (!onOtherTracks(line, foot.x, foot.z, 1)) masts.push(trackMatrix(f, 0, 0));
+    }
+  }
+  for (const { frame, from, to, stops: ends, wires } of lines) {
+    sweep(group, frame, from, to, 3, [[-2.7, -0.75], [-1.75, -0.2], [1.75, -0.2], [2.7, -0.75]], ballast);
+    sweep(group, frame, from, to, 3, [-0.75, 0.75].flatMap((x): [number, number][] =>
+      [[x - 0.06, -0.18], [x - 0.04, 0], [x + 0.04, 0], [x + 0.06, -0.18], GAP]), rail);
+    if (wires) sweep(group, frame, from, to, 6, [[-0.025, 5.6], [0.025, 5.6], GAP, [-0.02, 6.25], [0.02, 6.25]], wire);
     for (let u = from; u < to; u += 0.8) ties.push(trackMatrix(frame(u), 0, -0.2));
-    for (const u of line.stops) stops.push(trackMatrix(frame(u), 0, 0));
+    for (const u of ends) stops.push(trackMatrix(frame(u), 0, 0));
   }
   scatter(group, [part(new THREE.BoxGeometry(2.5, 0.14, 0.26), '#6f655a')], ties);
   scatter(group, [
@@ -232,46 +326,32 @@ function buildTracks(group: THREE.Group) {
     part(new THREE.BoxGeometry(0.3, 1.2, 1.2), '#4d5157', 0.8, 0.4),
   ], stops);
 
-  const masts: THREE.Matrix4[] = [];
-  const portals: THREE.Matrix4[] = [];
-  const count = Math.round(LENGTH / 48);
-  for (let i = 0; i < count; i++) {
-    const s = 6 + (i * (LENGTH - 12)) / count;
-    if (tunnelDepth(s) > -3) continue;
-    // All tracks of a city station hang on wide portals. The hall itself has no masts.
-    if (cityStation(s, HALL_REACH + 25)) {
-      if (!cityStation(s, 78)) portals.push(trackMatrix(mainFrame(s), 0, 0));
-      continue;
-    }
-    const crossing = CROSSINGS.find((c) => Math.abs(c - s) < 7);
-    masts.push(trackMatrix(mainFrame(crossing ? crossing + 9 : s), 0, 0));
-  }
   scatter(group, [
     ...[-22.7, 22.7].map((x) => part(new THREE.BoxGeometry(0.3, 8.6, 0.3), '#7c858d', x, 3.5)),
     ...[7.2, 7.8].map((y) => part(new THREE.BoxGeometry(45.4, 0.12, 0.2), '#7c858d', 0, y)),
     ...Array.from({ length: 22 }, (_, k) => part(new THREE.BoxGeometry(0.08, 0.6, 0.08), '#7c858d', -21 + k * 2, 7.5)),
     part(new THREE.CylinderGeometry(0.1, 0.1, 1.5, 8), '#7a4a2a', 0, 6.4),
   ], portals);
+  // +x points left. One mast on the left carries the wires of all three tracks.
   scatter(group, [
-    part(new THREE.BoxGeometry(0.2, 7.9, 0.2), '#7c858d', 3, 3.2),
-    part(new THREE.BoxGeometry(3.1, 0.09, 0.09), '#7c858d', 1.5, 6.6),
-    part(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 6).rotateZ(1.25), '#7c858d', 1.5, 6.1),
-    part(new THREE.CylinderGeometry(0.12, 0.12, 0.4, 8), '#7a4a2a', 0, 6.4),
+    part(new THREE.BoxGeometry(0.3, 8.7, 0.3), '#7c858d', 12.2, 3.6),
+    ...[7.2, 7.8].map((y) => part(new THREE.BoxGeometry(12.6, 0.12, 0.16), '#7c858d', 5.9, y)),
+    ...Array.from({ length: 7 }, (_, k) => part(new THREE.BoxGeometry(0.08, 0.86, 0.08).rotateZ(k % 2 ? 0.8 : -0.8), '#7c858d', 0.6 + k * 1.9, 7.5)),
+    ...[0, 4.6, 9.2].flatMap((x) => [
+      part(new THREE.CylinderGeometry(0.05, 0.05, 1.6, 6), '#7c858d', x, 6.4),
+      part(new THREE.CylinderGeometry(0.12, 0.12, 0.4, 8), '#7a4a2a', x, 6.9),
+    ]),
   ], masts);
-  const wire = mat('#3c4147', 0.5, 0.5);
-  sweep(group, mainFrame, 0, LENGTH, 4, [[-0.025, 5.6], [0.025, 5.6]], wire);
-  sweep(group, mainFrame, 0, LENGTH, 4, [[-0.02, 6.25], [0.02, 6.25]], wire);
-  for (const { frame, from, to } of halls) sweep(group, frame, from, to, 6, [[-0.025, 5.6], [0.025, 5.6]], wire);
 }
 
 function buildBridges(group: THREE.Group) {
-  for (const [a, b] of BRIDGES) {
+  for (const line of LINES) for (const [a, b] of line.bridges) {
     const [from, to] = [a - 8, b + 8];
-    sweep(group, mainFrame, from, to, 3, [[-3.1, -2.2], [-3.1, 0.5], [-2.8, 0.5], [-2.8, -0.7], [2.8, -0.7], [2.8, 0.5], [3.1, 0.5], [3.1, -2.2]], STONE, true);
-    const spans = Math.round((to - from) / 18);
+    sweep(group, line.frame, from, to, 3, [[-12.3, -2.2], [-12.3, 0.5], [-12, 0.5], [-12, -0.7], [2.8, -0.7], [2.8, 0.5], [3.1, 0.5], [3.1, -2.2]], STONE, true);
+    const spans = Math.max(1, Math.round((to - from) / 18));
     const span = (to - from) / spans;
     for (let i = 0; i < spans; i++) {
-      const f = mainFrame(from + span * (i + 0.5));
+      const f = line.frame(from + span * (i + 0.5));
       const height = f.pos.y - terrain(f.pos.x, f.pos.z).y + 3;
       const half = span / 2 + 0.15;
       const r = half - 1.7;
@@ -287,10 +367,10 @@ function buildBridges(group: THREE.Group) {
         arch.lineTo(-r, 0);
       }
       const mesh = new THREE.Mesh(
-        new THREE.ExtrudeGeometry(arch, { depth: 5.4, bevelEnabled: false, curveSegments: 14 }).translate(0, -height - 1.2, -2.7).rotateY(Math.PI / 2),
+        new THREE.ExtrudeGeometry(arch, { depth: 14.6, bevelEnabled: false, curveSegments: 14 }).translate(0, -height - 1.2, -7.3).rotateY(Math.PI / 2),
         STONE,
       );
-      mesh.applyMatrix4(trackMatrix(f, 0, 0));
+      mesh.applyMatrix4(trackMatrix(f, TRACKS_MIDDLE, 0));
       mesh.castShadow = mesh.receiveShadow = true;
       group.add(mesh);
     }
@@ -299,37 +379,31 @@ function buildBridges(group: THREE.Group) {
 
 function buildTunnels(group: THREE.Group) {
   const ring: [number, number][] = [];
-  for (let i = 0; i <= 14; i++) {
-    const a = (Math.PI * i) / 14;
-    ring.push([Math.cos(a) * 4, 3.4 + Math.sin(a) * 3.8]);
+  for (let i = 0; i <= 18; i++) {
+    const a = (Math.PI * i) / 18;
+    ring.push([TRACKS_MIDDLE + Math.cos(a) * 8.5, 2.6 + Math.sin(a) * 5.6]);
   }
-  const inside: [number, number][] = [[4, -0.7], ...ring, [-4, -0.7], [4, -0.7]];
+  const [left, right] = [TRACKS_MIDDLE - 8.5, TRACKS_MIDDLE + 8.5];
+  const inside: [number, number][] = [[right, -0.7], ...ring, [left, -0.7], [right, -0.7]];
   const lining = mat('#6b6861', 1);
   const front = new THREE.Shape();
-  front.moveTo(-9, -1.5);
-  front.lineTo(-9, 8.5);
-  front.lineTo(-5, 10.5);
-  front.lineTo(5, 10.5);
-  front.lineTo(9, 8.5);
-  front.lineTo(9, -1.5);
-  front.lineTo(4, -1.5);
-  front.lineTo(4, 3.4);
-  front.absellipse(0, 3.4, 4, 3.8, 0, Math.PI, false, 0);
-  front.lineTo(-4, -1.5);
-  const portal = new THREE.ExtrudeGeometry(front, { depth: 2.4, bevelEnabled: false }).translate(0, 0, -1.2);
+  [[-14, -1.5], [-14, 9], [-8, 11.5], [8, 11.5], [14, 9], [14, -1.5], [8.5, -1.5], [8.5, 2.6]].forEach(([x, y], i) => (i ? front.lineTo(x, y) : front.moveTo(x, y)));
+  front.absellipse(0, 2.6, 8.5, 5.6, 0, Math.PI, false, 0);
+  front.lineTo(-8.5, -1.5);
+  const portal = new THREE.ExtrudeGeometry(front, { depth: 2.4, bevelEnabled: false, curveSegments: 20 }).translate(0, 0, -1.2);
   const lamps: THREE.Matrix4[] = [];
-  for (const [from, to] of TUNNELS) {
-    sweep(group, mainFrame, from, to, 4, inside, lining, true);
-    sweep(group, mainFrame, from, to, 4, [[-5, -1.5], [-5, 8.1], [5, 8.1], [5, -1.5]], STONE);
-    for (let s = from + 6; s < to; s += 12) lamps.push(trackMatrix(mainFrame(s), 0, 0));
+  for (const line of LINES) for (const [from, to] of line.tunnels) {
+    sweep(group, line.frame, from, to, 4, inside, lining, true);
+    sweep(group, line.frame, from, to, 4, [[left - 1, -1.5], [left - 1, 9.2], [right + 1, 9.2], [right + 1, -1.5]], STONE);
+    for (let s = from + 6; s < to; s += 12) lamps.push(trackMatrix(line.frame(s), 0, 0));
     for (const s of [from, to]) {
       const mesh = new THREE.Mesh(portal, STONE);
-      mesh.applyMatrix4(trackMatrix(mainFrame(s), 0, 0));
+      mesh.applyMatrix4(trackMatrix(line.frame(s), TRACKS_MIDDLE, 0));
       mesh.castShadow = mesh.receiveShadow = true;
       group.add(mesh);
     }
   }
-  instances(group, new THREE.BoxGeometry(0.08, 0.16, 1.4).translate(3.75, 3.9, 0), new THREE.MeshBasicMaterial({ color: '#ffe2a0' }), lamps);
+  instances(group, new THREE.BoxGeometry(0.08, 0.16, 1.4).translate(-3.6, 3.9, 0), new THREE.MeshBasicMaterial({ color: '#ffe2a0' }), lamps);
 }
 
 function facade(draw: (c: CanvasRenderingContext2D) => void) {
@@ -417,33 +491,37 @@ function buildCities(group: THREE.Group) {
   const cars: THREE.Matrix4[] = [];
   const asphalt = mat('#5d6064');
   const marks = mat('#e9e6da');
-  const free = (s: number, lat: number) => {
-    const p = place(s, lat);
-    return Math.hypot(p.x - FORTRESS.x, p.z - FORTRESS.z) > FORTRESS.r + 8
-      && Math.hypot(p.x - SKI_JUMP.x, p.z - SKI_JUMP.z) > SKI_JUMP.r + 8
-      && !LANDMARKS.some((l) => Math.hypot(s - l.s, lat - l.lat) < l.clear);
+  const free = (line: Line, s: number, lat: number) => {
+    const p = place(line, s, lat);
+    const n = nearest(p.x, p.z);
+    return HILLS.every((h) => Math.hypot(p.x - h.x, p.z - h.z) > h.r + 8)
+      && !WATERS.some((w) => waterAmount(w, p.x, p.z) > 0)
+      && (n.line === line || n.dist > 40)
+      && !LANDMARKS.some((l) => l.line === line && Math.hypot(s - l.s, lat - l.lat) < l.clear);
   };
   const lawn = mat('#7fae55', 1);
   const bushes: THREE.Matrix4[] = [];
   for (const city of CITIES) {
+    const { line } = city;
+    const { frame, length } = line;
     for (const side of [-1, 1]) {
-      for (let s = Math.max(city.from, 0); s < Math.min(city.to, LENGTH) - 20; s += 60) {
-        if (cityStation(s + 26, HALL_REACH + 26) || inWienYard(s, side) || inWienYard(s + 52, side)) continue;
-        sweep(group, mainFrame, s, s + 52, 6, [[side * 11, -0.7], [side * 20, -0.7]], lawn);
-        for (let k = 4; k < 50; k += 9) bushes.push(trackMatrix(mainFrame(s + k), side * (12.5 + random() * 6), -0.7));
+      for (let s = Math.max(city.from, 0); s < Math.min(city.to, length) - 20; s += 60) {
+        if (cityStation(line, s + 26, HALL_REACH + 26, 350) || inWienYard(line, s, side) || inWienYard(line, s + 52, side) || !free(line, s + 26, side * 20)) continue;
+        sweep(group, frame, s, s + 52, 6, [[side < 0 ? -13.5 : 11, -0.7], [side * 20, -0.7]], lawn);
+        for (let k = 4; k < 50; k += 9) bushes.push(trackMatrix(frame(s + k), side * (15 + random() * 4), -0.7));
       }
       for (let row = 0; row < 6; row++) {
         const lat = side * (31 + row * 31);
         for (let s = city.from + 12; s < city.to - 8; s += 22) {
           const slot = Math.round((s - city.from) / 22);
-          if (slot % 6 === 5 || random() < 0.06 + row * 0.03 || !free(s, lat)) continue;
-          if (row === 0 && (cityStation(s, 92) || inWienYard(s, lat))) continue;
+          if (slot % 6 === 5 || random() < 0.06 + row * 0.03 || !free(line, s, lat)) continue;
+          if (row === 0 && (cityStation(line, s, 92) || inWienYard(line, s, lat))) continue;
           if (row > 0 && random() < city.towers) {
-            high[Math.floor(random() * 2)].push(facingTrack(s, lat, 0));
+            high[Math.floor(random() * 2)].push(facingTrack(line, s, lat, 0));
             continue;
           }
           const kind = Math.min(2, Math.floor(random() * 3));
-          homes[kind].push(facingTrack(s, lat, 0));
+          homes[kind].push(facingTrack(line, s, lat, 0));
           tints[kind].push(new THREE.Color(city.walls[Math.floor(random() * city.walls.length)]));
         }
         if (row === 5) continue;
@@ -451,20 +529,19 @@ function buildCities(group: THREE.Group) {
         const road = side * (46.5 + row * 31);
         for (let s = city.from; s < city.to; s += 40) {
           const end = Math.min(s + 40, city.to);
-          if (!free(s + 20, road)) continue;
-          sweep(group, mainFrame, s, end, 10, [[road - 4.2, -0.66], [road + 4.2, -0.66]], asphalt);
-          sweep(group, mainFrame, s + 4, Math.min(s + 12, end), 8, [[road - 0.12, -0.63], [road + 0.12, -0.63]], marks);
-          cars.push(trackMatrix(mainFrame(s + random() * 38), road + (random() < 0.5 ? -2 : 2), -0.66));
-          if (random() < 0.7) trees.push(trackMatrix(mainFrame(s + 8), road + side * 6, -0.8).scale(new THREE.Vector3(0.7, 0.7, 0.7)));
+          if (!free(line, s + 20, road) || !free(line, end, road)) continue;
+          sweep(group, frame, s, end, 10, [[road - 4.2, -0.66], [road + 4.2, -0.66]], asphalt);
+          sweep(group, frame, s + 4, Math.min(s + 12, end), 8, [[road - 0.12, -0.63], [road + 0.12, -0.63]], marks);
+          cars.push(trackMatrix(frame(s + random() * 38), road + (random() < 0.5 ? -2 : 2), -0.66));
+          if (random() < 0.7) trees.push(trackMatrix(frame(s + 8), road + side * 6, -0.8).scale(new THREE.Vector3(0.7, 0.7, 0.7)));
         }
       }
     }
-    // Houses behind the terminal stations at both ends of the line.
-    for (const end of [-1, 1]) {
-      const s = end < 0 ? -92 : LENGTH + 92;
-      if (s < city.from || s > city.to) continue;
+    // Houses behind the terminal stations.
+    for (const st of STATIONS) {
+      if (st.line !== line || !st.terminal || st.s < city.from || st.s > city.to) continue;
       for (const lat of [-11, 11]) {
-        homes[1].push(trackMatrix(mainFrame(s), lat, 0).multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2)));
+        homes[1].push(trackMatrix(frame(st.terminal < 0 ? -92 : length + 92), lat, 0).multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2)));
         tints[1].push(new THREE.Color(city.walls[0]));
       }
     }
@@ -482,15 +559,118 @@ function buildCities(group: THREE.Group) {
 }
 
 const LANDMARKS = [
-  { s: 430, lat: 66, clear: 34 },
-  { s: INNSBRUCK.s + 130, lat: 33, clear: 22 },
-  { s: LENGTH - 520, lat: 74, clear: 48 },
-  { s: LENGTH - 330, lat: -70, clear: 40 },
+  { line: MAIN, s: 430, lat: 66, clear: 34 },
+  { line: MAIN, s: INNSBRUCK.s + 130, lat: 33, clear: 22 },
+  { line: MAIN, s: LENGTH - 520, lat: 74, clear: 48 },
+  { line: MAIN, s: LENGTH - 330, lat: -70, clear: 40 },
+  { line: BERN.line, s: BERN.s + 250, lat: 72, clear: 46 },
+  { line: LUZERN.line, s: LUZERN.s + 180, lat: -62, clear: 40 },
+  { line: PRAHA.line, s: PRAHA.s + 260, lat: 66, clear: 36 },
+  { line: BRNO.line, s: BRNO.s + 240, lat: -66, clear: 38 },
+  { line: BUDEJOVICE.line, s: BUDEJOVICE.s + 230, lat: 58, clear: 26 },
 ];
 
-/** Returns the turning part of the Ferris wheel. */
-function buildLandmarks(group: THREE.Group) {
-  const [minster, goldenRoof, wheelPlace, dome] = LANDMARKS;
+/** Returns a function that moves the Ferris wheel and the fountain. */
+function buildLandmarks(group: THREE.Group, moving: THREE.Group) {
+  const [minster, goldenRoof, wheelPlace, dome, parliament, tower, tyn, petrov, black] = LANDMARKS;
+  const beside = (l: (typeof LANDMARKS)[number]) => facingTrack(l.line, l.s, l.lat, 0);
+  const onHill = (h: typeof FORTRESS) => {
+    const n = nearest(h.x, h.z);
+    return facingTrack(n.line, n.s, n.lat, 0).setPosition(h.x, heightAt(h.x, h.z), h.z);
+  };
+  const spire = (x: number, z: number, y: number, r: number, h: number, color = '#4d5157') =>
+    part(new THREE.ConeGeometry(r, h, 8), color, x, y + h / 2, z);
+
+  // Praha: castle with the cathedral on its hill, and the Týn church
+  const sand = '#e6d3a8';
+  scatter(group, [
+    part(new THREE.BoxGeometry(24, 16, 110), '#efe0bd', 16, 7),
+    part(gable(26, 7, 111), '#a5523a', 16, 15),
+    ...Array.from({ length: 18 }, (_, i) => [5, 10].map((y) => part(new THREE.BoxGeometry(0.3, 2.6, 1.6), '#34495c', 28.1, y, -51 + i * 6))).flat(),
+    part(new THREE.BoxGeometry(18, 30, 50), '#8f8674', -12, 13),
+    part(gable(19, 12, 51), '#55605a', -12, 28),
+    part(new THREE.BoxGeometry(11, 52, 11), '#8f8674', -12, 25, 8),
+    part(new THREE.CylinderGeometry(3, 5.6, 10, 8), '#5f8a78', -12, 56, 8),
+    spire(-12, 8, 61, 2.6, 16, '#5f8a78'),
+    ...[-6, 6].flatMap((x) => [part(new THREE.BoxGeometry(6, 44, 6), '#8f8674', -12 + x, 21, -27), spire(-12 + x, -27, 43, 4, 20)]),
+  ], [onHill(CASTLE)]);
+  scatter(group, [
+    part(new THREE.BoxGeometry(18, 24, 34), sand, -4, 11),
+    part(gable(19, 11, 35), '#6b5a4c', -4, 23),
+    ...[-8, 8].flatMap((z) => [
+      part(new THREE.BoxGeometry(8.5, 44, 8.5), '#7d705e', 11, 21, z),
+      spire(11, z, 43, 5, 20, '#2f3438'),
+      ...[[-3.6, -3.6], [3.6, -3.6], [-3.6, 3.6], [3.6, 3.6]].map(([dx, dz]) => spire(11 + dx, z + dz, 43, 1.3, 9, '#2f3438')),
+      ...[12, 24, 36].map((y) => part(new THREE.BoxGeometry(8.7, 5, 2.2), '#2f3438', 11, y, z)),
+    ]),
+  ], [beside(tyn)]);
+
+  // Brno: Petrov cathedral
+  scatter(group, [
+    part(new THREE.BoxGeometry(18, 20, 40), '#cfc6b2', -4, 9),
+    part(gable(19, 14, 41), '#59504a', -4, 19),
+    ...[-7, 7].flatMap((z) => [
+      part(new THREE.BoxGeometry(8, 42, 8), '#bfb5a0', 11, 20, z), spire(11, z, 41, 4.6, 32, '#3a4042'),
+      ...[14, 28].map((y) => part(new THREE.BoxGeometry(8.2, 6, 2), '#34495c', 11, y, z)),
+    ]),
+  ], [beside(petrov)]);
+
+  // České Budějovice: Black Tower
+  scatter(group, [
+    part(new THREE.BoxGeometry(12, 50, 12), '#6f6a61', 0, 24),
+    part(new THREE.BoxGeometry(14.5, 1, 14.5), '#b9ad94', 0, 41),
+    part(new THREE.CylinderGeometry(4, 7, 7, 8), '#8f4a35', 0, 52.5),
+    spire(0, 0, 56, 3, 9, '#8f4a35'),
+    part(new THREE.CylinderGeometry(2.6, 2.6, 0.4, 24).rotateZ(Math.PI / 2), '#f4f1e6', 6.1, 34),
+  ], [beside(black)]);
+
+  // Bern: parliament with its dome
+  const green = '#b4b89a';
+  scatter(group, [
+    part(new THREE.BoxGeometry(20, 20, 70), green, 0, 9),
+    part(gable(21, 5, 71), '#6f8f7e', 0, 19),
+    part(new THREE.BoxGeometry(26, 24, 26), green, 0, 11),
+    part(new THREE.CylinderGeometry(9, 10, 6, 12), green, 0, 26),
+    part(new THREE.SphereGeometry(9.4, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), '#5f9a83', 0, 29),
+    part(new THREE.CylinderGeometry(1.3, 1.6, 5, 8), '#d9b44a', 0, 40),
+    ...[-28, -20, 20, 28, -8, 0, 8].flatMap((z) => [4, 11].map((y) => part(new THREE.BoxGeometry(0.4, 4, 3), '#34495c', Math.abs(z) < 10 ? 13.1 : 10.1, y, z))),
+  ], [beside(parliament)]);
+
+  // Luzern: Chapel Bridge with the water tower
+  scatter(group, [
+    part(new THREE.CylinderGeometry(6.5, 7, 32, 8), '#b7a98e', 0, 14),
+    part(new THREE.ConeGeometry(8.4, 15, 8), '#9b4a34', 0, 37.5),
+    ...[-1, 1].flatMap((side) => [
+      part(new THREE.BoxGeometry(4.4, 0.5, 26), '#7a5636', 0, 3, side * 20),
+      part(gable(6, 2.4, 26), '#9b4a34', 0, 6.4, side * 20),
+      ...[8, 14, 20, 26, 32].flatMap((z) => [-2, 2].map((x) => part(new THREE.BoxGeometry(0.3, 7.4, 0.3), '#6b4a30', x, 3, side * z))),
+      ...[-2.1, 2.1].map((x) => part(new THREE.BoxGeometry(0.2, 1, 26), '#8a5f3a', x, 3.8, side * 20)),
+      part(new THREE.BoxGeometry(4.7, 0.5, 26), '#d64a52', 0, 4.4, side * 20),
+    ]),
+  ], [beside(tower)]);
+
+  // Graz: clock tower on the castle hill
+  scatter(group, [
+    part(new THREE.BoxGeometry(11, 20, 11), '#f3ead8', 0, 9),
+    part(new THREE.BoxGeometry(14, 3.4, 14), '#8a5f3a', 0, 20.5),
+    part(new THREE.CylinderGeometry(1.2, 9.6, 12, 4).rotateY(Math.PI / 4), '#8f4a35', 0, 28),
+    ...[0, 1, 2, 3].flatMap((i) => [
+      part(new THREE.CylinderGeometry(4.2, 4.2, 0.4, 28).rotateZ(Math.PI / 2).translate(5.6, 13, 0).rotateY((i * Math.PI) / 2), '#fbf9f2'),
+      part(new THREE.BoxGeometry(0.3, 4, 0.5).translate(5.9, 14.6, 0).rotateY((i * Math.PI) / 2), '#c9a227'),
+      part(new THREE.BoxGeometry(0.3, 0.5, 3).translate(5.9, 13, 1.2).rotateY((i * Math.PI) / 2), '#c9a227'),
+    ]),
+  ], [onHill(CLOCK_HILL)]);
+
+  // Genève: the fountain in the lake
+  const jet = new THREE.Group();
+  const spray = new THREE.MeshStandardMaterial({ color: '#ffffff', transparent: true, opacity: 0.6, depthWrite: false, emissive: '#c8dce8', emissiveIntensity: 0.4 });
+  const drops = Array.from({ length: 46 }, (_, i) => {
+    const drop = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), spray);
+    jet.add(drop);
+    return { drop, start: i / 46 };
+  });
+  jet.position.set(-16560, WATERS[4].level, 2620);
+  moving.add(jet);
 
   // Zürich: Grossmünster
   const twin = [-7, 7].flatMap((z) => [
@@ -505,11 +685,11 @@ function buildLandmarks(group: THREE.Group) {
     ...twin,
     part(new THREE.BoxGeometry(34, 18, 16), '#d6cdbb', -9, 8),
     part(gable(18, 8, 34).rotateY(Math.PI / 2), '#a5523a', -9, 17),
-  ], [facingTrack(minster.s, minster.lat, 0)]);
+  ], [beside(minster)]);
 
   // Innsbruck: Golden Roof and ski jump
   const gold = new THREE.MeshStandardMaterial({ color: '#f2b933', metalness: 0.85, roughness: 0.25 });
-  const at = facingTrack(goldenRoof.s, goldenRoof.lat, 0);
+  const at = beside(goldenRoof);
   scatter(group, [
     part(new THREE.BoxGeometry(14, 21, 20), '#f3ead8', 0, 9.5),
     part(gable(15, 6, 21), '#8a4634', 0, 20),
@@ -529,20 +709,17 @@ function buildLandmarks(group: THREE.Group) {
     const q = all[i + 1] ?? new THREE.Vector3(66, 11, 0);
     return part(new THREE.BoxGeometry(p.distanceTo(q) + 0.6, 0.8, 5).rotateZ(Math.atan2(q.y - p.y, q.x - p.x)), '#f4f7fa', (p.x + q.x) / 2, (p.y + q.y) / 2);
   });
-  const hill = nearest(SKI_JUMP.x, SKI_JUMP.z);
-  const turn = facingTrack(hill.s, hill.lat, 0).setPosition(SKI_JUMP.x, heightAt(SKI_JUMP.x, SKI_JUMP.z), SKI_JUMP.z);
   scatter(group, [
     ...slide,
     part(new THREE.BoxGeometry(7, 50, 7), '#dfe3e6', -4, 24),
     part(new THREE.CylinderGeometry(8.5, 6, 7, 16), '#33495c', -4, 52),
     part(new THREE.CylinderGeometry(9, 9, 1, 16), '#eef1f3', -4, 56),
     part(new THREE.BoxGeometry(1.4, 22, 3), '#b9c0c6', 40, 6),
-  ], [turn]);
+  ], [onHill(SKI_JUMP)]);
 
   // Salzburg: fortress on its rock
   const white = '#ece7da';
   const slate = '#6b6f75';
-  const rock = nearest(FORTRESS.x, FORTRESS.z);
   scatter(group, [
     part(new THREE.BoxGeometry(30, 16, 60), white, 0, 7),
     part(new THREE.BoxGeometry(18, 28, 26), white, -2, 13, 4),
@@ -553,7 +730,7 @@ function buildLandmarks(group: THREE.Group) {
       part(new THREE.ConeGeometry(6, 8, 14), slate, x, 26, z),
     ]),
     ...[-20, -10, 10, 20].flatMap((z) => [8, 12].map((y) => part(new THREE.BoxGeometry(30.3, 1.8, 1.4), '#34495c', 0, y, z))),
-  ], [facingTrack(rock.s, rock.lat, 0).setPosition(FORTRESS.x, heightAt(FORTRESS.x, FORTRESS.z), FORTRESS.z)]);
+  ], [onHill(FORTRESS)]);
 
   // Wien: Stephansdom
   const stone = '#d5cbb8';
@@ -566,10 +743,10 @@ function buildLandmarks(group: THREE.Group) {
     part(new THREE.ConeGeometry(6.4, 44, 8), '#c4b9a4', 14, 67, 2),
     ...[[-4.5, -3.5], [4.5, -3.5], [-4.5, 7.5], [4.5, 7.5]].map(([x, z]) => part(new THREE.ConeGeometry(1.2, 14, 6), stone, 14 + x, 51, z)),
     ...[10, 22, 34].map((y) => part(new THREE.BoxGeometry(11.3, 6, 3), '#3b4650', 14, y, 2)),
-  ], [facingTrack(dome.s, dome.lat, 0)]);
+  ], [beside(dome)]);
 
   // Wien: Ferris wheel
-  const stand = facingTrack(wheelPlace.s, wheelPlace.lat, 0);
+  const stand = beside(wheelPlace);
   const legs = [-3.6, 3.6].flatMap((x) => [-1, 1].map((z) =>
     part(new THREE.CylinderGeometry(0.5, 0.7, 40, 8).rotateX(-z * 0.4), '#7f868c', x, 17.5, z * 7.8)));
   scatter(group, [...legs, part(new THREE.CylinderGeometry(0.9, 0.9, 9, 12).rotateZ(Math.PI / 2), '#5f666c', 0, 35)], [stand]);
@@ -593,10 +770,15 @@ function buildLandmarks(group: THREE.Group) {
   const holder = new THREE.Group();
   holder.applyMatrix4(stand.multiply(new THREE.Matrix4().makeTranslation(0, 35, 0)));
   holder.add(wheel);
-  group.add(holder);
+  moving.add(holder);
   return (time: number) => {
     wheel.rotation.x = time * 0.12;
     for (const c of cabins) c.rotation.x = -wheel.rotation.x;
+    for (const { drop, start } of drops) {
+      const t = (time * 0.16 + start) % 1;
+      drop.position.set(t > 0.5 ? (t - 0.5) * 44 : 0, Math.sin(t * Math.PI) * 130, 0);
+      drop.scale.setScalar(1.2 + t * 6);
+    }
   };
 }
 
@@ -612,52 +794,78 @@ function buildNature(group: THREE.Group, roads: THREE.Vector3[]) {
   const leafy: THREE.Matrix4[] = [];
   const houses: THREE.Matrix4[][] = [[], [], []];
   const cows: THREE.Matrix4[] = [];
-  const taken: [number, number][] = roads.map((p) => [p.x, p.z]);
+  const taken = new Map<string, [number, number][]>();
+  const PATCH = 20;
+  const take = (x: number, z: number) => {
+    const id = `${Math.floor(x / PATCH)},${Math.floor(z / PATCH)}`;
+    taken.set(id, [...(taken.get(id) ?? []), [x, z]]);
+  };
+  const isTaken = (x: number, z: number, r: number) => {
+    const [i, k] = [Math.floor(x / PATCH), Math.floor(z / PATCH)];
+    for (let a = i - 1; a <= i + 1; a++) for (let b = k - 1; b <= k + 1; b++) {
+      if (taken.get(`${a},${b}`)?.some(([px, pz]) => Math.hypot(px - x, pz - z) < r)) return true;
+    }
+    return false;
+  };
+  for (const p of roads) take(p.x, p.z);
 
-  const tryHouse = (s: number, lat: number) => {
-    const { x, z } = place(s, lat);
+  const tryHouse = (line: Line, s: number, lat: number) => {
+    const { x, z } = place(line, s, lat);
     const t = terrain(x, z);
     if (t.city > 0 || t.n.dist < 30 || t.depth > -20 || WATERS.some((w) => waterAmount(w, x, z) > 0) || t.y > t.n.y + 30) return;
-    if (taken.some(([a, b]) => Math.hypot(a - x, b - z) < 18)) return;
-    taken.push([x, z]);
+    if (isTaken(x, z, 18)) return;
+    take(x, z);
     houses[Math.floor(random() * 3)].push(matrix(x, t.y, z, Math.floor(random() * 8) * (Math.PI / 4), 0.9 + random() * 0.35));
   };
 
   // Villages, each around a church
   const churches: THREE.Matrix4[] = [];
-  const villages: [number, number][] = [
-    [1750, 95], [2650, -120], [BUCHS.s - 60, -85], [BUCHS.s + 40, 110], [BUCHS.s + 420, 90], [5250, -110],
-    [INNSBRUCK.s + 1050, -100], [INNSBRUCK.s + 2150, -120], [SALZBURG.s + 900, 110], [SALZBURG.s + 1750, -110],
-    [LENGTH - 2150, 100], [ST_ANTON.s - 70, -90], [ST_ANTON.s + 60, 115], [ST_ANTON.s + 480, -100], [MELK.s - 60, -90], [MELK.s + 70, 115],
+  const villages: [Line, number, number][] = [
+    ...([
+      [1750, 95], [2650, -120], [BUCHS.s + 420, 90], [5250, -110], [INNSBRUCK.s + 1050, -100], [INNSBRUCK.s + 2150, -120],
+      [SALZBURG.s + 900, 110], [SALZBURG.s + 1750, -110], [LENGTH - 2150, 100], [ST_ANTON.s + 480, -100],
+    ] as const).map(([s, lat]): [Line, number, number] => [MAIN, s, lat]),
+    ...STATIONS.filter((st) => st.village).flatMap((st): [Line, number, number][] => [[st.line, st.s - 65, -90], [st.line, st.s + 60, 115]]),
+    ...LINES.slice(1).flatMap((line) => Array.from({ length: Math.floor(line.length / 1500) - 1 }, (_, i): [Line, number, number] =>
+      [line, 1100 + i * 1500, i % 2 ? 105 : -115])),
   ];
-  for (const [s, lat] of villages) {
-    const { x, z } = place(s, lat);
+  for (const [line, s, lat] of villages) {
+    const { x, z } = place(line, s, lat);
     const t = terrain(x, z);
+    if (t.city > 0 || t.n.dist < 60 || t.depth > -40 || WATERS.some((w) => waterAmount(w, x, z) > 0) || isTaken(x, z, 18)) continue;
     churches.push(matrix(x, t.y, z, 0.5 + s));
-    taken.push([x, z]);
-    for (let i = 0; i < 80; i++) tryHouse(s + (random() - 0.5) * 300, lat + (random() - 0.5) * 170);
+    take(x, z);
+    for (let i = 0; i < 80; i++) tryHouse(line, s + (random() - 0.5) * 300, lat + (random() - 0.5) * 170);
   }
-  for (const [s, lat] of [[1680, -70], [ST_ANTON.s - 420, 75], [MELK.s - 480, 80], [2350, 70], [BUCHS.s + 760, -80], [INNSBRUCK.s + 800, 80], [SALZBURG.s + 1300, 70], [LENGTH - 1950, -80]]) {
+  const meadows: [Line, number, number][] = [
+    [MAIN, 1680, -70], [MAIN, ST_ANTON.s - 420, 75], [MAIN, MELK.s - 480, 80], [MAIN, 2350, 70], [MAIN, BUCHS.s + 760, -80],
+    [MAIN, INNSBRUCK.s + 800, 80], [MAIN, SALZBURG.s + 1300, 70], [MAIN, LENGTH - 1950, -80],
+    ...LINES.slice(1).flatMap((line) => Array.from({ length: Math.floor(line.length / 1700) }, (_, i): [Line, number, number] =>
+      [line, 700 + i * 1700, i % 2 ? -70 : 65])),
+  ];
+  for (const [line, s, lat] of meadows) {
     for (let i = 0; i < 14; i++) {
-      const { x, z } = place(s + (random() - 0.5) * 120, lat + (random() - 0.5) * 60);
+      const { x, z } = place(line, s + (random() - 0.5) * 120, lat + (random() - 0.5) * 60);
       const t = terrain(x, z);
-      if (t.n.dist < 20 || WATERS.some((w) => waterAmount(w, x, z) > 0)) continue;
+      if (t.n.dist < 20 || t.city > 0 || t.depth > -20 || isTaken(x, z, 7) || WATERS.some((w) => waterAmount(w, x, z) > 0)) continue;
       cows.push(matrix(x, t.y, z, random() * 6.3));
-      taken.push([x, z]);
+      take(x, z);
     }
   }
-  for (let i = 0; i < 24000; i++) {
-    const s = -300 + random() * (LENGTH + 600);
+  const total = LINES.reduce((sum, line) => sum + line.length, 0);
+  for (let i = 0; i < total * 1.05; i++) {
+    let s = random() * total;
+    const line = LINES.find((l) => (s -= l.length) < 0) ?? MAIN;
     const lat = (random() < 0.5 ? -1 : 1) * (11 + random() ** 1.5 * 560);
-    const { x, z } = place(s, lat);
-    if (fbm(x * 0.012 + 50, z * 0.012) < 0.47 + 0.1 * smooth(x, 2900, 3500)) continue;
+    const { x, z } = place(line, s + line.length, lat);
+    if (fbm(x * 0.012 + 50, z * 0.012) < 0.57 - 0.1 * smooth(mountains(x, z), 0.16, 0.35)) continue;
     const t = terrain(x, z);
-    if (t.y > 105 || t.n.dist < 11 || (t.city > 0.02 && t.n.dist < 235)) continue;
-    if (t.depth > -6 && t.n.dist < 14) continue;
+    if (t.y > 105 || (t.n.lat > -19 && t.n.lat < 11 && t.n.dist < 20) || (t.city > 0.02 && t.n.dist < 235)) continue;
+    if (t.depth > -6 && t.n.dist < 24) continue;
     if (WATERS.some((w) => waterAmount(w, x, z) > 0 && t.y < w.level + 2)) continue;
-    if (t.n.dist < 42 && STATIONS.some((st) => Math.abs(t.n.s - st.s) < PLATFORM_HALF + 20)) continue;
-    if ([FORTRESS, SKI_JUMP].some((h) => Math.hypot(h.x - x, h.z - z) < h.r * 0.5)) continue;
-    if (taken.some(([a, b]) => Math.abs(a - x) < 12 && Math.abs(b - z) < 12)) continue;
+    if (t.n.dist < 42 && STATIONS.some((st) => st.line === t.n.line && Math.abs(t.n.s - st.s) < PLATFORM_HALF + 20)) continue;
+    if (HILLS.some((h) => Math.hypot(h.x - x, h.z - z) < h.r * 0.5)) continue;
+    if (isTaken(x, z, 13)) continue;
     const list = t.y > t.n.y + 14 || random() < 0.5 ? firs : leafy;
     list.push(matrix(x, t.y - 0.2, z, random() * 6.3, 0.7 + random() * 0.75));
   }
@@ -715,8 +923,8 @@ function buildNature(group: THREE.Group, roads: THREE.Vector3[]) {
   ], cows);
 
   const clouds: THREE.Matrix4[] = [];
-  for (let i = 0; i < 120; i++) {
-    clouds.push(matrix(X0 + random() * (X1 - X0), 230 + random() * 90, (random() - 0.5) * 2200, random() * 6.3, 0.8 + random() * 1.3));
+  for (let i = 0; i < 700; i++) {
+    clouds.push(matrix(X0 + random() * (X1 - X0), 230 + random() * 90, BOUNDS.z0 + random() * (BOUNDS.z1 - BOUNDS.z0), random() * 6.3, 0.8 + random() * 1.3));
   }
   const sky = new THREE.Group();
   instances(
@@ -752,15 +960,41 @@ export function buildSky() {
 
 export function buildWorld() {
   const group = new THREE.Group();
-  buildTerrain(group);
-  buildTracks(group);
-  buildBridges(group);
-  buildTunnels(group);
-  buildStations(group);
-  const setSwitches = buildYard(group);
-  const crossings = buildCrossings(group, (x, z) => (WATERS.some((w) => waterAmount(w, x, z) > 0) ? undefined : heightAt(x, z)));
-  buildCities(group);
-  const turnWheel = buildLandmarks(group);
-  buildNature(group, crossings.roads);
-  return { group, turnWheel, setSwitches, updateCrossings: crossings.update };
+  const land = new THREE.Group();
+  const fixed = new THREE.Group();
+  const moving = new THREE.Group();
+  group.add(land, fixed, moving);
+  const buildLand = buildTerrain(land);
+  buildTracks(fixed);
+  buildBridges(fixed);
+  buildTunnels(fixed);
+  buildStations(fixed);
+  const setSwitches = buildYard(moving);
+  const crossings = buildCrossings(fixed, moving, (x, z) => (WATERS.some((w) => waterAmount(w, x, z) > 0) ? undefined : heightAt(x, z)));
+  buildCities(fixed);
+  const animate = buildLandmarks(fixed, moving);
+  buildNature(fixed, crossings.roads);
+
+  // Nothing in here moves, so three.js does not have to look at it again. Distant parts are switched off.
+  fixed.updateMatrixWorld(true);
+  const places: { mesh: THREE.Object3D; centre: THREE.Vector3; radius: number }[] = [];
+  fixed.traverse((mesh) => {
+    if (!(mesh instanceof THREE.Mesh)) return;
+    if (!(mesh instanceof THREE.InstancedMesh)) mesh.geometry.computeBoundingSphere();
+    const sphere = ((mesh instanceof THREE.InstancedMesh ? mesh : mesh.geometry).boundingSphere as THREE.Sphere).clone().applyMatrix4(mesh.matrixWorld);
+    places.push({ mesh, centre: sphere.center, radius: sphere.radius });
+  });
+  fixed.updateMatrixWorld = () => {};
+  const last = new THREE.Vector3(Infinity, 0, 0);
+
+  const update = (dt: number, time: number, eye: THREE.Vector3, busy: Busy[], budget: number) => {
+    buildLand(eye, budget);
+    if (eye.distanceTo(last) > 60) {
+      last.copy(eye);
+      for (const p of places) p.mesh.visible = p.centre.distanceTo(eye) - p.radius < VIEW;
+    }
+    animate(time);
+    crossings.update(dt, time, eye, busy);
+  };
+  return { group, setSwitches, update };
 }

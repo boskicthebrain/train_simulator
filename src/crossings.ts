@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { mat, part, scatter, sweep, trackMatrix, vertexMesh } from './shapes';
-import { CROSSINGS, type Frame, mainFrame } from './track';
+import { CROSSINGS, type Frame, LANE as TRACKS, type Line, onOtherTracks } from './track';
 
 const ROAD = 170;
 const LANE = 1.9;
-/** Cars wait at this distance from the track. */
-const STOP = 10;
+/** The two traffic tracks lie on the left of the main track. */
+const extra = (side: number) => (side < 0 ? -TRACKS[-1] : 0);
+/** Cars wait at this distance from the main track. */
+const stopLine = (side: number) => 10 + extra(side);
 const CAR_GAP = 7.5;
 const CAR_SPEED = 13;
 
@@ -17,6 +19,8 @@ export const carParts = (color: string) => [
   part(new THREE.BoxGeometry(1.9, 0.55, 0.6), '#17191b', 0, 0.35, -1.3),
 ];
 
+export interface Busy { line: Line; from: number; to: number }
+
 interface Car {
   mesh: THREE.Object3D;
   /** Driving direction along the road. */
@@ -27,7 +31,7 @@ interface Car {
 }
 
 /** `heightAt` returns nothing where there is water. */
-export function buildCrossings(group: THREE.Group, heightAt: (x: number, z: number) => number | undefined) {
+export function buildCrossings(group: THREE.Group, moving: THREE.Group, heightAt: (x: number, z: number) => number | undefined) {
   const asphalt = mat('#5d6064');
   const marks = mat('#f1efe6');
   const roads: THREE.Vector3[] = [];
@@ -40,8 +44,8 @@ export function buildCrossings(group: THREE.Group, heightAt: (x: number, z: numb
   const cars = colors.map((color) => vertexMesh(carParts(color)));
   const lampShape = new THREE.SphereGeometry(0.2, 12, 8);
 
-  const crossings = CROSSINGS.map((s, n) => {
-    const f = mainFrame(s);
+  const crossings = CROSSINGS.map(({ line, s }, n) => {
+    const f = line.frame(s);
     // Height of the road every 2 m, and how far it goes on both sides.
     const ends = { [-1]: 0, 1: 0 };
     const heights = new Map<number, number>([[0, f.pos.y - 0.03]]);
@@ -49,8 +53,8 @@ export function buildCrossings(group: THREE.Group, heightAt: (x: number, z: numb
       for (let lat = 2; lat <= ROAD; lat += 2) {
         const p = f.pos.clone().addScaledVector(f.right, lat * side);
         const ground = heightAt(p.x, p.z);
-        if (ground === undefined || Math.abs(ground - f.pos.y) > 24) break;
-        const ramp = 1 - THREE.MathUtils.smoothstep(lat, 3, 11);
+        if (ground === undefined || Math.abs(ground - f.pos.y) > 24 || onOtherTracks(line, p.x, p.z, 12)) break;
+        const ramp = 1 - THREE.MathUtils.smoothstep(lat - extra(side), 3, 11);
         heights.set(lat * side, THREE.MathUtils.lerp(ground + 0.3, f.pos.y - 0.03, ramp));
         ends[side] = lat;
         if (lat % 10 === 0) roads.push(p);
@@ -67,20 +71,21 @@ export function buildCrossings(group: THREE.Group, heightAt: (x: number, z: numb
     };
     sweep(group, road, -ends[-1], ends[1], 2, [[-4.1, -1.2], [-3.8, 0], [3.8, 0], [4.1, -1.2]], asphalt);
     for (const side of [-1, 1] as const) {
-      for (let lat = 12; lat < ends[side] - 4; lat += 9) {
+      for (let lat = 12 + extra(side); lat < ends[side] - 4; lat += 9) {
         const [a, b] = side > 0 ? [lat, lat + 4] : [-lat - 4, -lat];
         sweep(group, road, a, b, 2, [[-0.09, 0.03], [0.09, 0.03]], marks);
       }
-      const line = side * (STOP - 2.6);
-      sweep(group, road, line - 0.2, line + 0.2, 1, side < 0 ? [[0.2, 0.04], [3.6, 0.04]] : [[-3.6, 0.04], [-0.2, 0.04]], marks);
+      const mark = side * (stopLine(side) - 2.6);
+      sweep(group, road, mark - 0.2, mark + 0.2, 1, side < 0 ? [[0.2, 0.04], [3.6, 0.04]] : [[-3.6, 0.04], [-0.2, 0.04]], marks);
     }
 
     const arms: THREE.Object3D[] = [];
     const lamps: THREE.MeshBasicMaterial[] = [];
     for (const side of [-1, 1] as const) {
       // +z of this frame points across the road, away from the post.
-      const base = f.pos.clone().addScaledVector(f.right, side * 5.2).addScaledVector(f.tan, 4.7 * side);
-      base.y = height(side * 5.2);
+      const at = side * (5.2 + extra(side));
+      const base = f.pos.clone().addScaledVector(f.right, at).addScaledVector(f.tan, 4.7 * side);
+      base.y = height(at);
       const out = f.tan.clone().multiplyScalar(-side);
       const post = new THREE.Group();
       post.position.copy(base);
@@ -100,18 +105,18 @@ export function buildCrossings(group: THREE.Group, heightAt: (x: number, z: numb
         post.add(lamp);
         lamps.push(material);
       }
-      group.add(post);
+      moving.add(post);
     }
 
     const traffic: Car[] = [];
     for (const way of [1, -1] as const) {
       for (let k = 0; k < 3; k++) {
         const mesh = cars[(n * 2 + k + (way > 0 ? 0 : 3)) % cars.length].clone();
-        group.add(mesh);
+        moving.add(mesh);
         traffic.push({ mesh, way, u: -ends[-way as 1 | -1] + 20 + k * 48 + n * 7, speed: CAR_SPEED });
       }
     }
-    return { s, f, ends, height, arms, lamps, traffic, closed: 0 };
+    return { line, s, f, ends, height, arms, lamps, traffic, closed: 0 };
   });
 
   scatter(group, [
@@ -123,10 +128,11 @@ export function buildCrossings(group: THREE.Group, heightAt: (x: number, z: numb
     ]),
   ], posts);
 
-  /** `from` and `to` are the parts of the line that the train needs. */
-  const update = (dt: number, time: number, from: number, to: number) => {
+  /** `busy` are the parts of the lines that the trains need. */
+  const update = (dt: number, time: number, eye: THREE.Vector3, busy: Busy[]) => {
     for (const c of crossings) {
-      const train = c.s > from && c.s < to;
+      if (c.f.pos.distanceTo(eye) > 2600) continue;
+      const train = busy.some((b) => b.line === c.line && c.s > b.from && c.s < b.to);
       c.closed = THREE.MathUtils.clamp(c.closed + (train ? dt : -dt) / 1.4, 0, 1);
       for (const arm of c.arms) arm.rotation.x = -(1 - c.closed) * 1.45;
       const shut = train || c.closed > 0.3;
@@ -138,7 +144,8 @@ export function buildCrossings(group: THREE.Group, heightAt: (x: number, z: numb
         for (const other of c.traffic) {
           if (other !== car && other.way === car.way && other.u > car.u) free = Math.min(free, other.u - car.u - CAR_GAP);
         }
-        if (shut && car.u <= -STOP) free = Math.min(free, -STOP - car.u);
+        const stop = stopLine(-car.way);
+        if (shut && car.u <= -stop) free = Math.min(free, -stop - car.u);
         const wanted = Math.min(CAR_SPEED, Math.max(0, free) * 1.1);
         car.speed = Math.min(wanted, car.speed + 5 * dt);
         car.u += car.speed * dt;

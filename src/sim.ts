@@ -1,6 +1,7 @@
+import { type Leg, Route, plan, walk } from './route';
 import {
-  LENGTH, PLATFORM_HALF, STATIONS, YARDS,
-  type Facing, type Station, lineS, routeFrame, yardClear, yardFrame,
+  HOME, PLATFORM_HALF, STATIONS, YARDS,
+  type Dir, type Facing, type Joint, type Station, yardClear, yardFrame,
 } from './track';
 import { type Kind, type Train, doorOffsets, pitchOf, seatsOf } from './trains';
 
@@ -24,12 +25,12 @@ export interface Person {
 export interface Vehicle {
   id: number;
   kind: Kind;
-  /** Yard the car comes from. */
-  from: Facing;
+  /** Yard the car comes from, 0 for other places. */
+  from: Facing | 0;
 }
 
 let nextId = 1;
-const vehicle = (kind: Kind, from: Facing = 1): Vehicle => ({ id: nextId++, kind, from });
+const vehicle = (kind: Kind, from: Vehicle['from'] = 1): Vehicle => ({ id: nextId++, kind, from });
 
 const YARD_CARS: Record<Facing, Kind[][]> = {
   1: [['coach', 'bistro', 'container', 'timber']],
@@ -49,9 +50,13 @@ export class Sim {
   yards: Record<Facing, { v: Vehicle; d: number }[][]>;
   /** Yard track the switches are set to. */
   track = 0;
-  facing: Facing = 1;
+  route: Route;
+  /** Station the player wants to drive to. */
+  target = -1;
+  /** Station to go on to from the target, if the train has to turn around there. */
+  after = -1;
   /** Front of the train, in metres along its route. */
-  head = STATIONS[0].s + 40;
+  head: number;
   travelled = 0;
   speed = 0;
   dir: 1 | -1 = 1;
@@ -71,6 +76,10 @@ export class Sim {
   private arriveTimer = 0;
 
   constructor(private say: (text: string) => void, public train: Train) {
+    const home = HOME[train.operator];
+    const { route, u } = Route.through(home.line, home.s, 1, () => false);
+    this.route = route;
+    this.head = u + 40;
     const fill = (facing: Facing) => YARD_CARS[facing].map((kinds, track) => {
       const yard = YARDS[facing];
       const total = kinds.reduce((sum, kind) => sum + pitchOf(train, kind), 0);
@@ -87,11 +96,13 @@ export class Sim {
     });
   }
 
-  get parked() {
-    return this.yards[this.facing][this.track];
-  }
+  /** The yard at the beginning of the route, if there is one. */
   get yard() {
-    return YARDS[this.facing];
+    return this.route.yardAt(this.head);
+  }
+  get parked() {
+    const { yard } = this;
+    return yard ? this.yards[yard.facing][this.track] : [];
   }
   get length() {
     return this.vehicles.reduce((sum, v) => sum + pitchOf(this.train, v.kind), 0);
@@ -104,12 +115,8 @@ export class Sim {
   }
 
   frame(u: number) {
-    const { junction } = this.yard;
-    return this.inYard && u < junction ? yardFrame(this.facing, this.track, junction - u) : routeFrame(this.facing, u);
-  }
-
-  lineS(u: number) {
-    return lineS(this.facing, u);
+    const { yard } = this;
+    return this.inYard && yard && u < yard.u ? yardFrame(yard.facing, this.track, yard.u - u) : this.route.frame(u);
   }
 
   /** Centre of each vehicle, front to back. */
@@ -122,14 +129,14 @@ export class Sim {
     });
   }
 
-  /** Passenger doors that are next to the platform of a station, as positions on the line. */
+  /** Passenger doors that are next to the platform of a station, as positions on its line. */
   doorsAt(station: number) {
     if (this.inYard) return [];
     const doors: number[] = [];
     this.centres().forEach((c, i) => {
       for (const off of doorOffsets(this.train, this.vehicles[i].kind, i === this.vehicles.length - 1)) {
-        const s = lineS(this.facing, c + off);
-        if (Math.abs(s - STATIONS[station].s) < PLATFORM_HALF - 2) doors.push(s);
+        const { line, s } = this.route.locate(c + off);
+        if (line === STATIONS[station].line && Math.abs(s - STATIONS[station].s) < PLATFORM_HALF - 2) doors.push(s);
       }
     });
     return doors;
@@ -142,8 +149,8 @@ export class Sim {
   /** Station whose platform the train is standing at, whether it may stop there or not. */
   get platform() {
     if (this.speed > 0 || this.inYard) return -1;
-    const cars = this.centres().map((c) => this.lineS(c));
-    return STATIONS.findIndex((st) => cars.some((s) => Math.abs(s - st.s) < PLATFORM_HALF));
+    const cars = this.centres();
+    return this.route.stops.find(({ u }) => cars.some((c) => Math.abs(c - u) < PLATFORM_HALF))?.station ?? -1;
   }
 
   /** Index of the station the train is stopping at, or -1. */
@@ -154,55 +161,157 @@ export class Sim {
 
   /** Next stop in driving direction and the distance to the ideal stopping point. */
   get next() {
-    const middle = lineS(this.facing, this.head - this.length / 2);
-    return STATIONS.filter((st) => this.stopsAt(st))
-      .map((st) => ({ ...st, distance: this.facing * this.dir * (st.s - middle) }))
-      .filter((st) => st.distance > -60)
+    const middle = this.head - this.length / 2;
+    return this.route.stops
+      .map(({ station, u }) => ({ ...STATIONS[station], station, distance: this.dir * (u - middle) }))
+      .filter((st) => st.distance > -60 && this.stopsAt(st))
       .sort((a, b) => a.distance - b.distance)[0];
+  }
+
+  /** Next switch where the player can choose between two lines. */
+  get switchAhead() {
+    const next = this.dir === 1 && this.route.joints.find(({ u }) => u > this.head);
+    return next ? { ...next, distance: next.u - this.head } : undefined;
   }
 
   /** Free track behind the train in the yard, or null when not in the yard. */
   get yardGap() {
-    return this.inYard ? (this.parked[0]?.d ?? this.yard.length) - (this.yard.junction - this.tail) : null;
+    const { yard } = this;
+    return this.inYard && yard ? (this.parked[0]?.d ?? yard.length) - (yard.u - this.tail) : null;
   }
 
   /** Puts the train into the first station of its country. */
   start(train: Train) {
-    this.facing = train.operator === 'SBB' ? 1 : -1;
-    this.setTrain(train);
-    for (const v of this.vehicles) v.from = this.facing;
-    this.head = STATIONS[0].s + 40;
+    this.setTrain(train, true);
+    const home = HOME[train.operator];
+    const { route, u } = Route.through(home.line, home.s, home.terminal === 1 ? -1 : 1, () => false);
+    this.route = route;
+    for (const v of this.vehicles) v.from = home.terminal ? route.legs[0].dir : 0;
+    this.head = Math.max(u + Math.min(40, this.length / 2), this.length + LINE_END);
   }
 
-  setTrain(train: Train) {
-    if (train.freight !== this.train.freight) {
-      this.vehicles = [this.vehicles[0], ...train.cars.map((kind) => vehicle(kind, this.facing))];
+  setTrain(train: Train, fresh = false) {
+    if (fresh || train.freight !== this.train.freight || train.cars.length !== this.train.cars.length) {
+      const from = this.vehicles[0].from;
+      this.vehicles = [this.vehicles[0], ...train.cars.map((kind) => vehicle(kind, from))];
       this.onboard = [];
     }
     this.train = train;
-    this.onboard = this.onboard.map((i) => (this.stopsAt(STATIONS[i]) ? i : this.destination(-1)));
+    this.redirect();
     if (!this.inYard) this.head = Math.max(this.head, this.length + LINE_END);
   }
 
+  /** Travellers whose station is no longer ahead choose another one. */
+  private redirect() {
+    const ahead = this.stationsAhead();
+    this.onboard = this.onboard.map((i) => (ahead.includes(i) ? i : this.destination(-1)));
+  }
+
+  private stationsAhead() {
+    const middle = this.head - this.length / 2;
+    return this.route.stops
+      .filter(({ station, u }) => u > middle - PLATFORM_HALF && this.stopsAt(STATIONS[station]))
+      .map(({ station }) => station);
+  }
+
   selectTrack(track: number) {
-    if (track >= this.yard.tracks.length || track === this.track) return;
+    const { yard } = this;
+    if (!yard || track >= yard.tracks.length || track === this.track) return;
     if (this.inYard) return this.say('Drive out of the yard before you change the track');
     this.track = track;
     this.say(`The switches are set to track ${track + 1}`);
   }
 
-  /** Moves the locomotive to the other end, so the train can drive back. */
-  turn() {
-    if (this.station < 0) return this.say('Stop at a station to drive back');
-    if (this.doorsOpen || this.door > 0) return this.say('Close the doors first (D)');
-    this.head = LENGTH - this.tail;
-    this.facing = this.facing === 1 ? -1 : 1;
+  /** Turns the next switch to one of its lines. */
+  setSwitch(taken: boolean) {
+    const next = this.switchAhead;
+    if (!next || next.taken === taken) return;
+    if (next.distance < 10) return this.say('Too late! The train is already on the switch');
+    const { line, s, dir } = this.route.locate(this.head);
+    const passed: Joint = next.joint;
+    this.route = this.route.changedAfter(this.head, walk(line, s, dir, (joint) => taken && joint === passed));
+    if (!this.route.stops.some(({ station, u }) => station === this.target && u > this.head)) this.target = this.after = -1;
+    this.redirect();
+  }
+
+  /** Sets all switches so that the train gets to a station. Returns whether that is possible. */
+  driveTo(station: number) {
+    const { name } = STATIONS[station];
+    if (station === this.station) {
+      this.say(`You are already in ${name}`);
+      return false;
+    }
+    if (this.inYard) {
+      this.say('Drive out of the yard first');
+      return false;
+    }
+    const ahead = this.wayTo(station);
+    if (this.canTurn) {
+      const old = [this.route, this.head, this.vehicles, this.track, this.dir] as const;
+      this.swapEnds();
+      const back = this.wayTo(station);
+      if (back && (!ahead || back.distance < ahead.distance)) {
+        this.follow(station, back);
+        return true;
+      }
+      [this.route, this.head, this.vehicles, this.track, this.dir] = old;
+    }
+    if (!ahead) {
+      this.say(`${name} is not ahead of you. Stop at a station first, then choose it again`);
+      return false;
+    }
+    this.follow(station, ahead);
+    return true;
+  }
+
+  /** Shortest way to a station. `via` is the station where the train has to turn around, or -1. */
+  private wayTo(station: number) {
+    const { line, s, dir } = this.route.locate(this.head);
+    const direct = plan(line, s, dir, station);
+    if (direct) return { ...direct, via: -1 };
+    let best: { legs: Leg[]; distance: number; via: number } | undefined;
+    for (const [via, st] of STATIONS.entries()) {
+      const first = this.stopsAt(st) && via !== this.station && plan(line, s, dir, via);
+      if (!first) continue;
+      const arrival = new Route(first.legs).locate(first.distance);
+      const second = plan(st.line, st.s, -arrival.dir as Dir, station);
+      if (second && (!best || first.distance + second.distance < best.distance)) {
+        best = { legs: first.legs, distance: first.distance + second.distance, via };
+      }
+    }
+    return best;
+  }
+  private follow(station: number, way: NonNullable<ReturnType<Sim['wayTo']>>) {
+    this.route = this.route.changedAfter(this.head, way.legs);
+    this.target = way.via >= 0 ? way.via : station;
+    this.after = way.via >= 0 ? station : -1;
+    this.redirect();
+    const { name } = STATIONS[this.target];
+    this.say(way.via >= 0 ? `Drive to ${name} first. There you turn around to ${STATIONS[station].name}` : `All switches are set. Drive to ${name}!`);
+  }
+
+  private get canTurn() {
+    return this.station >= 0 && !this.doorsOpen && this.door === 0;
+  }
+  private swapEnds() {
+    this.head = this.route.length - this.tail;
+    this.route = this.route.reversed();
     this.dir = 1;
     this.vehicles = [this.vehicles[0], ...this.vehicles.slice(1).reverse()];
     this.track = 0;
-    const ahead = STATIONS.filter((st) => this.stopsAt(st) && (st.s - this.lineS(this.head)) * this.facing > 0);
-    const target = this.facing === 1 ? ahead[0] : ahead[ahead.length - 1];
-    this.say(target ? `Ready to drive to ${target.name}` : 'This is the end of the line');
+  }
+
+  /** Moves the locomotive to the other end, so the train can drive back. */
+  turn() {
+    if (this.station < 0) return this.say('Stop at a station to drive back');
+    if (!this.canTurn) return this.say('Close the doors first (D)');
+    if (this.after >= 0 && this.station === this.target) return void this.driveTo(this.after);
+    this.swapEnds();
+    this.target = this.after = -1;
+    const here = this.station;
+    const next = this.stationsAhead().find((i) => i !== here);
+    this.redirect();
+    this.say(next === undefined ? 'This is the end of the line' : `Ready to drive to ${STATIONS[next].name}`);
   }
 
   /** Distance the train needs to stop with full brakes. */
@@ -218,8 +327,9 @@ export class Sim {
       return ratio > 0.5 && ratio < 1.25;
     };
     if (this.next && reach(this.next.distance)) return this.next;
-    const distance = this.yard.junction + 8 - this.tail;
-    if (reach(distance)) return { name: 'The yard switch', distance };
+    const { yard } = this;
+    const distance = yard ? yard.u + 8 - this.tail : 0;
+    if (distance > 0 && reach(distance)) return { name: 'The yard switch', distance };
   }
 
   stop() {
@@ -254,14 +364,15 @@ export class Sim {
     const last = this.vehicles[this.vehicles.length - 1];
     if (this.vehicles.length === 1) return this.say('There are no cars to leave behind');
     if (this.speed > 0) return this.say('Stop the train first');
-    const d = !this.inYard ? -1 : this.yard.junction - this.tail - pitchOf(this.train, last.kind);
-    if (d < yardClear(this.facing, this.track)) return this.say('You can only leave cars in the yard. Back up further into it');
+    const { yard } = this;
+    const d = this.inYard && yard ? yard.u - this.tail - pitchOf(this.train, last.kind) : -1;
+    if (!yard || d < yardClear(yard.facing, this.track)) return this.say('You can only leave cars in the yard. Back up further into it');
     if (this.onboard.length > this.seats - seatsOf(this.train, last.kind)) return this.say('Travellers are still inside this car');
     this.vehicles.pop();
     this.parked.unshift({ v: last, d });
     this.touching = true;
-    if (last.from !== this.facing) this.carsDelivered++;
-    last.from = this.facing;
+    if (last.from !== yard.facing) this.carsDelivered++;
+    last.from = yard.facing;
     this.say(`Car left on track ${this.track + 1}`);
   }
 
@@ -290,11 +401,11 @@ export class Sim {
     this.travelled += move;
     this.recoil -= Math.sign(this.recoil) * Math.min(Math.abs(this.recoil), 1.5 * dt);
 
-    const { junction } = this.yard;
+    const junction = this.yard?.u ?? -Infinity;
     if (before >= junction && this.tail < junction) this.inYard = true;
     else if (this.tail >= junction) this.inYard = false;
 
-    const over = Math.max(0, this.head - (LENGTH - LINE_END)) || Math.min(0, this.tail - LINE_END);
+    const over = Math.max(0, this.head - (this.route.length - LINE_END)) || Math.min(0, this.tail - LINE_END);
     if (over && !this.inYard) {
       this.head -= over;
       if (this.speed > MAX_COUPLING) {
@@ -321,9 +432,8 @@ export class Sim {
 
   /** Travellers prefer stations ahead of the train. */
   private destination(here: number) {
-    const others = STATIONS.map((_, i) => i).filter((i) => i !== here && this.stopsAt(STATIONS[i]));
-    const ahead = others.filter((i) => (i - here) * this.facing > 0);
-    const options = ahead.length ? ahead : others;
+    const ahead = this.stationsAhead().filter((i) => i !== here).slice(0, 5);
+    const options = ahead.length ? ahead : STATIONS.map((_, i) => i).filter((i) => i !== here && this.stopsAt(STATIONS[i]));
     return options[Math.floor(Math.random() * options.length)];
   }
 

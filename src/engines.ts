@@ -2,22 +2,31 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildCoach, buildFreight } from './cars';
 import {
-  DARK, GLASS, LAMP, RED_LAMP, STEEL, type Model, addBogies, addCouplings, addPantograph, badge, box, label, paint,
+  DARK, GLASS, INSULATOR, LAMP, RED_LAMP, STEEL, type Model, addBogies, addCouplings, addPantograph, badge, box, label, paint,
   sideTexture, solid,
 } from './parts';
 import { type Kind, type Train, isUnit, pitchOf } from './trains';
+
+/** Side view of the front of a box locomotive: distance from the end and height. The windscreen is between points 2 and 3. */
+const FACES: Record<string, [number, number][]> = {
+  taurus: [[0.25, 0.85], [0, 1.25], [0, 2.1], [0.95, 3.5], [1.7, 3.95]],
+  vectron: [[0.15, 0.85], [0, 1.15], [0, 2.3], [0.55, 3.55], [1.15, 3.95]],
+  classic: [[0.1, 0.85], [0, 1.05], [0, 2.35], [0.3, 3.5], [0.95, 3.95]],
+  goggles: [[0.05, 0.85], [0, 1.0], [0.42, 2.38], [0.02, 3.42], [0.75, 3.95]],
+};
 
 function buildBoxLoco(t: Train): Model {
   const group = new THREE.Group();
   const exterior = new THREE.Group();
   group.add(exterior);
   const half = (pitchOf(t, 'loco') - 0.8) / 2;
-  const outline: [number, number][] = [
-    [half - 0.25, 0.85], [half, 1.25], [half, 2.1], [half - 0.95, 3.5], [half - 1.7, 3.95],
-  ];
+  const face = FACES[t.face ?? 'taurus'];
+  const outline = face.map(([back, y]): [number, number] => [half - back, y]);
+  if (t.face === 'goggles') outline.splice(2, 0, [half, 2.3]);
   const shape = new THREE.Shape();
   outline.forEach(([z, y], i) => (i ? shape.lineTo(z, y) : shape.moveTo(z, y)));
   [...outline].reverse().forEach(([z, y]) => shape.lineTo(-z, y));
+  const retro = t.face === 'classic' || t.face === 'goggles';
 
   const bevel = 0.12;
   const width = 2.9;
@@ -26,7 +35,7 @@ function buildBoxLoco(t: Train): Model {
     new THREE.ExtrudeGeometry(shape, {
       depth: width - 2 * bevel, bevelThickness: bevel, bevelSize: bevel, bevelOffset: -bevel, bevelSegments: 3,
     }).translate(0, 0, -width / 2 + bevel).rotateY(-Math.PI / 2),
-    paint(t.loco, 0.35),
+    paint(t.slant && !retro ? t.slant : t.loco, 0.35),
   );
 
   const map = sideTexture(half * 2, 0.85, 3.95, (c) => {
@@ -38,18 +47,57 @@ function buildBoxLoco(t: Train): Model {
     }
     c.fillStyle = t.locoLow;
     c.fillRect(-half, 0.8, half * 2, 1.0);
+    if (t.slant) {
+      for (const [x, wide, color] of [[half - 3.4, 9, t.slant], [half - 4.1, 0.35, '#ffffff'], [half - 4.8, 0.35, t.slant]] as const) {
+        for (const side of [-1, 1]) {
+          c.fillStyle = color;
+          c.beginPath();
+          c.moveTo(side * x, 0.8);
+          c.lineTo(side * (x + wide), 0.8);
+          c.lineTo(side * (x + wide + 1.2), 4.1);
+          c.lineTo(side * (x + 1.2), 4.1);
+          c.fill();
+        }
+      }
+    }
     c.fillStyle = t.locoSkirt;
     c.fillRect(-half, 0.8, half * 2, 0.35);
-    for (const x of [-5.4, -4.1, 4.1, 5.4]) {
-      c.fillStyle = '#5b6068';
-      c.fillRect(x - 0.55, 2.75, 1.1, 0.7);
-      c.fillStyle = '#33373d';
-      for (let y = 2.8; y < 3.4; y += 0.13) c.fillRect(x - 0.5, y, 1, 0.05);
+    if (t.line) {
+      c.fillStyle = t.line;
+      c.fillRect(-half, 1.72, half * 2, 0.09);
+      if (!t.portholes) c.fillRect(-half, 3.5, half * 2, 0.05);
     }
-    c.fillStyle = '#16202a';
-    for (const x of [-7.35, 7.35]) c.fillRect(x - 0.4, 2.4, 0.8, 0.85);
-    label(c, t.locoText, 0, 2.35, t.locoTextSize, '#ffffff');
-    label(c, t.type, 0, 1.42, 0.3, '#ffffff', 'normal');
+    const middle = half - 3.4;
+    if (t.portholes) {
+      for (let x = -middle + 0.6; x <= middle - 0.5; x += (2 * middle - 1.2) / 5) {
+        for (const [r, color] of [[0.36, t.line ?? '#cfd4d8'], [0.28, '#1b2a38']] as const) {
+          c.fillStyle = color;
+          c.beginPath();
+          c.arc(x, 2.95, r, 0, 7);
+          c.fill();
+        }
+      }
+    } else {
+      for (const x of [-middle + 0.55, -middle + 1.9, middle - 1.9, middle - 0.55]) {
+        c.fillStyle = '#5b6068';
+        c.fillRect(x - 0.55, 2.75, 1.1, 0.7);
+        c.fillStyle = '#33373d';
+        for (let y = 2.8; y < 3.4; y += 0.13) c.fillRect(x - 0.5, y, 1, 0.05);
+      }
+    }
+    for (const side of [-1, 1]) {
+      const x = side * (half - 2.05);
+      c.fillStyle = 'rgba(0,0,0,0.35)';
+      for (const dx of [-0.42, 0.4]) c.fillRect(x + dx - side * 0.95, 1.15, 0.025, 2.2);
+      c.fillRect(x - 0.42 - side * 0.95, 3.33, 0.84, 0.025);
+      c.fillStyle = '#16202a';
+      c.fillRect(x - 0.4, 2.4, 0.8, 0.85);
+      c.fillRect(x - 0.25 - side * 0.95, 2.45, 0.5, 0.75);
+    }
+    const y = t.portholes ? 2.3 : 2.35;
+    label(c, t.locoText, 0, y, t.locoTextSize, '#ffffff');
+    label(c, t.type, 0, 1.4, 0.3, '#ffffff', 'normal');
+    for (const x of [-middle, middle]) label(c, t.badge, x, 1.4, 0.26, '#ffffff');
   });
   const side = new THREE.ShapeGeometry(shape);
   const pos = side.getAttribute('position');
@@ -64,31 +112,93 @@ function buildBoxLoco(t: Train): Model {
     panel.position.x = x * (width / 2 + 0.01);
   }
 
+  const frame = paint(retro ? t.line ?? '#c9cdd1' : '#15191d', 0.5);
+  const [[z0, y0], [z1, y1]] = [face[2], face[3]].map(([back, y]) => [half - back, y]);
+  const lean = Math.atan2(z0 - z1, y1 - y0);
+  const tall = Math.hypot(z1 - z0, y1 - y0);
   for (const end of [0, Math.PI]) {
     const nose = new THREE.Group();
     nose.rotation.y = end;
-    const screen = box(nose, GLASS, [2.3, 1.25, 0.05], [0, 2.82, half - 0.46]);
-    screen.rotation.x = -Math.atan2(0.95, 1.4);
-    const sign = badge(t.badge, t.locoLow);
-    sign.position.set(0, 1.72, half + 0.01);
-    nose.add(sign);
-    for (const x of [-1, 1]) {
-      box(nose, LAMP, [0.34, 0.2, 0.05], [x, 1.72, half + 0.01]);
-      box(nose, RED_LAMP, [0.16, 0.2, 0.05], [x * 0.7, 1.72, half + 0.01]);
+    const screen = new THREE.Group();
+    screen.position.set(0, (y0 + y1) / 2, (z0 + z1) / 2);
+    screen.rotation.x = -lean;
+    nose.add(screen);
+    if (retro) {
+      for (const x of [-0.62, 0.62]) {
+        box(screen, frame, [1.1, tall * 0.78, 0.04], [x, 0, 0.01]);
+        box(screen, GLASS, [0.98, tall * 0.66, 0.05], [x, 0, 0.02]);
+      }
+    } else {
+      box(screen, frame, [2.5, tall * 0.86, 0.04], [0, 0, 0]);
+      box(screen, GLASS, [2.3, tall * 0.74, 0.05], [0, 0, 0.02]);
     }
-    box(nose, LAMP, [0.3, 0.14, 0.3], [0, 3.56, half - 1.0]);
+    for (const x of [-0.6, 0.6]) box(screen, DARK, [0.03, tall * 0.55, 0.03], [x, -tall * 0.14, 0.06]).rotation.z = 0.5;
+
+    const sign = badge(t.badge, t.locoLow);
+    sign.position.set(0, 1.78, half + 0.015);
+    sign.scale.setScalar(0.85);
+    nose.add(sign);
+    if (t.line) box(nose, paint(t.line, 0.5), [2.6, 0.09, 0.02], [0, 2.12, half + (t.face === 'goggles' ? -0.02 : 0)]);
+    if (retro) {
+      const lens = new THREE.CylinderGeometry(0.17, 0.17, 0.1, 18).rotateX(Math.PI / 2);
+      const rim = new THREE.CylinderGeometry(0.22, 0.22, 0.09, 18).rotateX(Math.PI / 2);
+      for (const x of [-1, 1]) {
+        solid(nose, rim, STEEL).position.set(x, 1.5, half + 0.02);
+        solid(nose, lens, LAMP).position.set(x, 1.5, half + 0.03);
+        box(nose, RED_LAMP, [0.14, 0.14, 0.05], [x * 0.68, 1.5, half + 0.02]);
+      }
+    } else {
+      for (const x of [-1, 1]) {
+        box(nose, frame, [0.62, 0.3, 0.04], [x * 0.92, 1.72, half + 0.005]);
+        box(nose, LAMP, [0.32, 0.18, 0.05], [x * 1.02, 1.72, half + 0.01]);
+        box(nose, RED_LAMP, [0.16, 0.18, 0.05], [x * 0.72, 1.72, half + 0.01]);
+      }
+    }
+    box(nose, LAMP, [0.3, 0.14, 0.14], [0, y1 + 0.13, z1 - 0.1]);
+    for (const x of [-1.2, 1.2]) {
+      box(nose, STEEL, [0.04, 0.6, 0.04], [x, 1.35, half + 0.09]);
+      box(nose, STEEL, [0.07, 0.07, 0.12], [x, 1.62, half + 0.04]);
+    }
     box(nose, DARK, [2.5, 0.45, 0.2], [0, 0.6, half - 0.3]);
+    const plough = box(nose, DARK, [2.4, 0.5, 0.06], [0, 0.42, half - 0.06]);
+    plough.rotation.x = 0.35;
+    for (const x of [-1, 1]) {
+      const z = half - 3;
+      box(nose, paint('#e3b53a', 0.4), [0.04, 1.5, 0.04], [x * 1.5, 1.9, z + 0.52]);
+      box(nose, paint('#e3b53a', 0.4), [0.04, 1.5, 0.04], [x * 1.5, 1.9, z - 0.52]);
+      for (const y of [0.45, 0.75]) box(nose, DARK, [0.25, 0.05, 0.6], [x * 1.4, y, z]);
+      box(nose, DARK, [0.16, 0.3, 0.06], [x * 1.52, 2.85, half - 1.35]);
+    }
+    for (const x of [-0.28, 0.28]) solid(nose, new THREE.CylinderGeometry(0.05, 0.1, 0.36, 10).rotateX(Math.PI / 2), STEEL).position.set(x, 4.08, half - 2);
     exterior.add(nose);
   }
 
-  box(exterior, paint('#7d838a', 0.7), [1.9, 0.2, 9], [0, 4.0, 0]);
-  addPantograph(exterior, -5.6, true);
-  addPantograph(exterior, 5.6, false);
-  box(group, DARK, [2.4, 0.5, 5], [0, 0.65, 0]);
+  const roof = paint('#7d838a', 0.7);
+  const span = half * 2 - 7.6;
+  box(exterior, roof, [1.9, 0.2, span], [0, 4.0, 0]);
+  const fans = t.diesel ? 3 : 2;
+  for (let i = 0; i < fans; i++) {
+    const z = (i - (fans - 1) / 2) * 1.75 + (t.diesel ? -2 : 0);
+    solid(exterior, new THREE.CylinderGeometry(0.66, 0.7, 0.16, 24), DARK).position.set(0, 4.16, z);
+    for (const a of [0, Math.PI / 2]) box(exterior, STEEL, [1.25, 0.03, 0.06], [0, 4.26, z]).rotation.y = a + 0.4;
+  }
+  let chimney: THREE.Vector3 | undefined;
+  if (t.diesel) {
+    for (const x of [-0.35, 0.35]) solid(exterior, new THREE.CylinderGeometry(0.15, 0.18, 0.5, 14), DARK).position.set(x, 4.25, 2.6);
+    chimney = new THREE.Vector3(0, 4.5, 2.6);
+    solid(group, new THREE.CapsuleGeometry(0.42, 2.6, 6, 14).rotateX(Math.PI / 2), paint('#3a3f45', 0.6)).position.set(0, 0.72, 0);
+  } else {
+    const at = half - 3.8;
+    addPantograph(exterior, -at, true);
+    addPantograph(exterior, at, false);
+    box(exterior, paint('#b06a3a', 0.4, 0.6), [0.05, 0.05, at * 2 - 2], [0.55, 4.42, 0]);
+    for (let z = -at + 1.3; z < at - 1; z += 1.6) solid(exterior, new THREE.CylinderGeometry(0.06, 0.09, 0.3, 10), INSULATOR).position.set(0.55, 4.24, z);
+  }
+  box(group, DARK, [2.4, 0.5, half - 4.6], [0, 0.65, 0]);
   addCouplings(group, half);
-  const offset = half - 4;
+  const offset = t.sixAxles ? half - 4.2 : half - 4;
   return {
-    group, exterior, doors: [], bogieOffset: offset, bogies: addBogies(group, [offset, -offset]),
+    group, exterior, doors: [], bogieOffset: offset, bogies: addBogies(group, [offset, -offset], t.sixAxles), chimney,
     cab: new THREE.Vector3(0, 2.8, half - 2.1),
   };
 }
@@ -128,6 +238,7 @@ function buildCrocodile(t: Train): Model {
   const half = (pitchOf(t, 'loco') - 0.8) / 2;
   const green = paint(t.loco, 0.4);
   const black = paint('#1d1f20', 0.7);
+  const modern = !!t.sixAxles;
 
   box(exterior, green, [2.85, 2.55, 6.2], [0, 2.4, 0]);
   const roof = solid(exterior, new THREE.CylinderGeometry(2.4, 2.4, 6.7, 24, 1, false, -0.65, 1.3).rotateX(-Math.PI / 2), paint(t.roof, 0.7));
@@ -141,7 +252,7 @@ function buildCrocodile(t: Train): Model {
   addPantograph(exterior, 1.8, false, 4.2);
 
   const hood = new THREE.Shape();
-  [[3.1, 1.15], [half - 0.7, 1.15], [half - 0.6, 1.9], [half - 1.0, 2.25], [3.1, 2.65]].forEach(([z, y], i) =>
+  [[3.1, 1.15], [half - 0.7, 1.15], [half - 0.6, 1.9], [half - 1.0, modern ? 2.5 : 2.25], [3.1, 2.65]].forEach(([z, y], i) =>
     (i ? hood.lineTo(z, y) : hood.moveTo(z, y)));
   const hoodGeometry = new THREE.ExtrudeGeometry(hood, { depth: 1.8, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 2 })
     .translate(0, 0, -0.9).rotateY(-Math.PI / 2);
@@ -162,22 +273,41 @@ function buildCrocodile(t: Train): Model {
     group.add(part);
   }
   box(group, black, [2.7, 0.18, 2 * half - 0.6], [0, 1.1, 0]);
-  const front = addDrivers(group, [3.6, 5.3, 7.0], 0.62, '#7d2a22');
-  const back = addDrivers(group, [-3.6, -5.3, -7.0], 0.62, '#7d2a22');
+  for (const end of [-1, 1]) {
+    for (const x of [-1, 1]) {
+      box(group, STEEL, [0.04, 0.6, 0.04], [x * 1.3, 1.5, end * (half - 0.75)]);
+      box(group, STEEL, [0.04, 1.7, 0.04], [x * 1.46, 2.1, end * 3.0]);
+      box(group, DARK, [0.3, 0.05, 0.6], [x * 1.3, 0.6, end * 2.9]);
+    }
+    const plate = badge(t.type, t.loco);
+    plate.scale.set(1.6, 1.2, 1);
+    plate.rotation.y = (end * Math.PI) / 2;
+    plate.position.set(end * 1.435, 2.1, 0);
+    exterior.add(plate);
+  }
+  const wheels = t.wheels ?? '#7d2a22';
+  const front = modern ? undefined : addDrivers(group, [3.6, 5.3, 7.0], 0.62, wheels);
+  const back = modern ? undefined : addDrivers(group, [-3.6, -5.3, -7.0], 0.62, wheels);
   addCouplings(group, half - 0.4);
   return {
-    group, exterior, doors: [], bogies: [], bogieOffset: 5.3, cab: new THREE.Vector3(0, 3.1, 1.5),
-    spin: (m) => { front(m); back(m); },
+    group, exterior, doors: [], bogies: modern ? addBogies(group, [5.6, -5.6], true) : [], bogieOffset: 5.3, cab: new THREE.Vector3(0, 3.1, 1.5),
+    spin: (m) => { front?.(m); back?.(m); },
   };
 }
 
 function buildSteam(t: Train): Model {
+  // The engine is built around the size of the big one with a tender. The tank engine moves back to its own middle.
+  const outer = new THREE.Group();
   const group = new THREE.Group();
   const exterior = new THREE.Group();
+  outer.add(group);
   group.add(exterior);
-  const half = (pitchOf(t, 'loco') - 0.8) / 2;
+  const half = 11.3;
+  const own = (pitchOf(t, 'loco') - 0.8) / 2;
+  const back = half - own;
+  group.position.z = -back;
   const black = paint(t.loco, 0.42, 0.35);
-  const red = '#b3241c';
+  const red = t.wheels ?? '#b3241c';
   const tube = (r: number, length: number, y: number, z: number, mat = black) =>
     solid(group, new THREE.CylinderGeometry(r, r, length, 28).rotateX(Math.PI / 2).translate(0, y, z), mat);
 
@@ -198,7 +328,7 @@ function buildSteam(t: Train): Model {
   box(group, black, [1.3, 0.5, 12], [0, 1.2, 4.6]);
   const sign = badge(t.badge, red);
   sign.scale.setScalar(0.7);
-  sign.position.set(0, 2.75, 10.4);
+  sign.position.set(0, t.cover ? 1.75 : 2.75, t.cover ? half - 0.05 : 10.4);
   group.add(sign);
 
   box(exterior, black, [2.8, 1.5, 2.6], [0, 2.3, 0.1]);
@@ -206,7 +336,59 @@ function buildSteam(t: Train): Model {
   box(exterior, black, [2.8, 1.1, 0.06], [0, 3.55, 1.38]);
   box(exterior, black, [3.0, 0.12, 3.1], [0, 4.12, 0]);
 
+  // Pipes, handrails, pumps and ladders
+  const brass = paint('#c99a45', 0.3, 0.8);
+  for (const x of [-1, 1]) {
+    solid(group, new THREE.CylinderGeometry(0.03, 0.03, 7.6, 8).rotateX(Math.PI / 2), STEEL).position.set(x * 1.02, 3.05, 5.6);
+    solid(group, new THREE.CylinderGeometry(0.05, 0.05, 6.4, 8).rotateX(Math.PI / 2), brass).position.set(x * 0.97, 2.4, 5.4);
+    solid(group, new THREE.CylinderGeometry(0.2, 0.2, 1, 12), black).position.set(x * 1.12, 2.35, 7.3);
+    solid(group, new THREE.CylinderGeometry(0.24, 0.24, 1.8, 14).rotateX(Math.PI / 2), black).position.set(x * 1.15, 1.45, 3.2);
+    box(group, STEEL, [0.05, 0.1, 2.2], [x * 1.2, 0.95, 7.8]);
+  }
+  solid(group, new THREE.CylinderGeometry(0.07, 0.09, 0.4, 10), brass).position.set(0, 3.95, 2.1);
+  solid(group, new THREE.CylinderGeometry(0.62, 0.62, 0.05, 24).rotateX(Math.PI / 2), STEEL).position.set(0, 2.75, 10.36);
+  if (t.cover) {
+    const cover = paint(t.cover, 0.3, 0.2);
+    const white = paint('#f1f1ee', 0.4);
+    box(group, cover, [0.9, 0.5, 8.6], [0, 3.72, 5.4]);
+    for (const x of [-1, 1]) {
+      box(group, cover, [0.06, 1.05, 9.2], [x * 1.42, 1.5, 5.5]);
+      box(group, white, [0.07, 0.07, 9.2], [x * 1.43, 1.98, 5.5]);
+      box(group, cover, [0.06, 2.1, 2.6], [x * 1.36, 2.95, 9.6]);
+      box(group, white, [0.07, 0.07, 2.6], [x * 1.37, 3.3, 9.6]);
+    }
+    solid(group, new THREE.ConeGeometry(0.98, 0.9, 28).rotateX(Math.PI / 2), cover).position.set(0, 2.75, 10.7);
+  }
+
+  if (t.tank) {
+    for (const x of [-1, 1]) {
+      box(group, black, [0.62, 1.35, 5.4], [x * 1.12, 2.45, 4.3]);
+      box(group, STEEL, [0.64, 0.04, 5.4], [x * 1.12, 3.14, 4.3]);
+      const plate = badge(t.locoText, t.loco);
+      plate.scale.set(1.4, 1.4, 1);
+      plate.rotation.y = (x * Math.PI) / 2;
+      plate.position.set(x * 1.45, 2.5, 4.3);
+      group.add(plate);
+    }
+    box(group, black, [2.7, 1.7, 1.7], [0, 2.3, -2.1]);
+    for (let i = 0; i < 14; i++) {
+      solid(group, new THREE.DodecahedronGeometry(0.28), paint('#101012', 0.95)).position.set(Math.sin(i * 5.1) * 0.95, 3.2, -2.1 + Math.cos(i * 2.7) * 0.5);
+    }
+    box(group, paint(red, 0.6), [2.5, 0.3, 0.3], [0, 1.05, -2.9]);
+    const drive = addDrivers(group, [2.6, 4.6, 6.6], 0.72, red);
+    const small = addDrivers(group, [9.4], 0.44, red);
+    const rear = addDrivers(group, [-0.9], 0.44, red);
+    addCouplings(outer, own);
+    return {
+      group: outer, exterior, doors: [], bogies: [], bogieOffset: 4.5, cab: new THREE.Vector3(0, 3.1, 0.1 - back),
+      chimney: new THREE.Vector3(0, 4.5, 9.4 - back),
+      spin: (m) => { drive(m); small(m); rear(m); },
+    };
+  }
+
   box(group, black, [2.7, 1.75, 8.6], [0, 2.25, -6.3]);
+  for (const x of [-1, 1]) for (const z of [-10.4, -2.2]) box(group, STEEL, [0.04, 1.5, 0.04], [x * 1.4, 2.3, z]);
+  if (t.cover) for (const x of [-1, 1]) box(group, paint('#f1f1ee', 0.4), [0.03, 0.07, 8.6], [x * 1.36, 1.98, -6.3]);
   box(group, black, [1.36, 0.8, 8.2], [0, 1.0, -6.3]);
   box(group, paint('#0c0c0d', 1), [2.3, 0.5, 6], [0, 3.2, -5.4]);
   for (let i = 0; i < 26; i++) {
@@ -219,12 +401,12 @@ function buildSteam(t: Train): Model {
     plate.position.set(x * 1.36, 2.35, -6.3);
     group.add(plate);
   }
-  const drive = addDrivers(group, [1.5, 3.1, 4.7, 6.3, 7.9], 0.7, red);
-  const pilot = addDrivers(group, [9.9], 0.42, red);
+  const drive = t.cover ? addDrivers(group, [1.7, 3.7, 5.7, 7.6], 0.86, red) : addDrivers(group, [1.5, 3.1, 4.7, 6.3, 7.9], 0.7, red);
+  const pilot = addDrivers(group, t.cover ? [9.2, 10.5] : [9.9], 0.42, red);
   const tender = addDrivers(group, [-3.2, -5, -7.6, -9.4], 0.46, red);
-  addCouplings(group, half);
+  addCouplings(outer, own);
   return {
-    group, exterior, doors: [], bogies: [], bogieOffset: 7, cab: new THREE.Vector3(0, 3.1, 0.1),
+    group: outer, exterior, doors: [], bogies: [], bogieOffset: 7, cab: new THREE.Vector3(0, 3.1, 0.1),
     chimney: new THREE.Vector3(0, 4.5, 9.4),
     spin: (m) => { drive(m); pilot(m); tender(m); },
   };
